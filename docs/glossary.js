@@ -58,6 +58,9 @@ const GLOSSARY = {
   segment: { t: "Segment", d: "A part of the business that the company reports on separately — for example a product group or a type of customer. Companies choose their own segments, so they differ from company to company.", s: "own" },
   mdna: { t: "MD&A (management's discussion and analysis)", d: "The section of the 10-K and 10-Q where the company's managers explain, in their own words, why the results changed. It is the company's own view, not an independent assessment.", s: "tenk" },
   restructuring: { t: "Restructuring", d: "A reorganisation of the business — for example cutting jobs, closing offices or stopping a product line. The related costs (such as severance pay) are often reported as restructuring charges.", s: "own" },
+  industry_median: { t: "Industry median", d: "The middle value when all companies in the industry are lined up from lowest to highest: half are above it and half below. It is less affected by a few very large or very small companies than an average.", s: "site" },
+  middle_half: { t: "Middle half of companies", d: "The range between the 25th and 75th percentile: the middle 50% of companies in the industry fall inside it. A company outside this range is unusual for its industry (higher or lower) — which is a fact, not a judgement.", s: "site" },
+  sic: { t: "SEC industry code (SIC)", d: "A 4-digit Standard Industrial Classification code the SEC gives each company to describe its main business. The codes are broad and some are out of date, so companies in one code can be quite different.", s: "own" },
   form_8k: { t: "8-K (event report)", d: "A report companies must file within a few days of important events — for example earnings results, big agreements, acquisitions, or changes of directors or officers.", s: "own" },
 };
 

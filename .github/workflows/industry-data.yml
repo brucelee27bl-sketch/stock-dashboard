@@ -1,0 +1,54 @@
+name: Weekly industry data
+
+on:
+  schedule:
+    - cron: "0 5 * * 0"     # every Sunday 05:00 UTC
+  workflow_dispatch:         # "Run workflow" button for a manual refresh
+
+permissions:
+  contents: write
+
+concurrency:
+  group: industry-data
+  cancel-in-progress: false
+
+jobs:
+  industry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run tests (stop here if any fail)
+        run: |
+          pip install pytest
+          python -m pytest -q -p no:cacheprovider
+
+      - name: Collect industry figures from the SEC
+        env:
+          SEC_EMAIL: ${{ secrets.SEC_EMAIL }}
+        run: python -m scripts.sectors
+
+      - name: Publish (retried if the site changed meanwhile)
+        env:
+          SEC_EMAIL: ${{ secrets.SEC_EMAIL }}
+        run: |
+          set +e
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          cp docs/data/sectors.json /tmp/sectors.json
+          DONE=false
+          for attempt in 1 2 3 4 5; do
+            git add docs/data/sectors.json
+            if git diff --cached --quiet; then echo "No changes."; DONE=true; break; fi
+            git commit -q -m "Industry data $(date -u +%Y-%m-%d)"
+            if git push; then DONE=true; break; fi
+            git fetch origin && git reset --hard "origin/${GITHUB_REF_NAME}"
+            cp /tmp/sectors.json docs/data/sectors.json
+            sleep $((attempt * 10))
+          done
+          if [ "$DONE" != "true" ]; then echo "Could not publish the industry data."; exit 1; fi

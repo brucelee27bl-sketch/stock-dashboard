@@ -38,6 +38,12 @@ jobs:
         run: python -m scripts.build
         continue-on-error: true
 
+      - name: Industry data for any newly added industry (full refresh is weekly)
+        env:
+          SEC_EMAIL: ${{ secrets.SEC_EMAIL }}
+        run: python -m scripts.sectors --only-missing
+        continue-on-error: true
+
       - name: Publish if anything changed (retried if the site changed meanwhile)
         env:
           SEC_EMAIL: ${{ secrets.SEC_EMAIL }}

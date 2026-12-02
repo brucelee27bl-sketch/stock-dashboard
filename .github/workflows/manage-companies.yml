@@ -66,6 +66,7 @@ jobs:
           PUSHED=false
           for attempt in 1 2 3 4 5; do
             python -m scripts.build
+            python -m scripts.sectors --only-missing || echo "Industry data will be added in the next run"
             git add config.json docs/data
             git diff --cached --quiet || git commit -q -m "Site request: $TITLE"
             if git push; then PUSHED=true; break; fi
