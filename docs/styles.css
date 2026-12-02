@@ -250,3 +250,7 @@ span.dir.flat { color: var(--text-2); }
 
 .live-box { border: 1px dashed var(--text-3); border-radius: 10px; padding: 10px 14px; margin: 10px 0 14px; background: var(--note-bg); }
 .live-box .third-party { color: var(--text-2); font-style: italic; margin: 2px 0 8px; }
+
+.new-data-bar { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 50; background: var(--card); border: 1px solid var(--border);
+  border-radius: 10px; padding: 8px 14px; box-shadow: 0 4px 18px rgba(0,0,0,.35); }
+details.older { margin-top: 8px; } details.older summary { cursor: pointer; color: var(--text-2); }

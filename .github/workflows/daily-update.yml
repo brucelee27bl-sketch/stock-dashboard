@@ -1,4 +1,4 @@
-name: Daily data update
+name: Data update
 
 on:
   schedule:
@@ -7,16 +7,36 @@ on:
   workflow_dispatch:        # "Run workflow" button for a manual update
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: daily-update
   cancel-in-progress: false
 
 jobs:
+  # Tests run in their own job WITHOUT write access to the repository, and the test tool is installed
+  # only at the exact version and checksum in requirements-test.txt.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test runner (pinned by checksum)
+        run: pip install --require-hashes -r requirements-test.txt
+      - name: Run tests (stop here if any fail)
+        run: python -m pytest -q -p no:cacheprovider
+
   update:
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -24,17 +44,22 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install test runner
-        run: pip install pytest
-
-      - name: Run tests (stop here if any fail)
-        run: python -m pytest -q -p no:cacheprovider
+      # Filing documents already read are kept between runs, so hourly runs only download what is new.
+      - name: Reuse downloaded filing documents
+        uses: actions/cache@v4
+        with:
+          path: |
+            data/raw/docs
+            data/raw/text
+            data/raw/*_business.json
+          key: sec-docs-${{ github.run_id }}
+          restore-keys: sec-docs-
 
       - name: Fetch SEC data, check it, build site data
         id: build
         env:
           SEC_EMAIL: ${{ secrets.SEC_EMAIL }}
-        # Each company is checked separately: one that fails keeps yesterday's data,
+        # Each company is checked separately: one that fails keeps its previous data,
         # the others still update. A failure is reported in the last step (GitHub then emails the owner).
         run: python -m scripts.build
         continue-on-error: true
@@ -46,6 +71,8 @@ jobs:
         continue-on-error: true
 
       - name: Publish if anything changed (retried if the site changed meanwhile)
+        id: publish
+        continue-on-error: true
         env:
           SEC_EMAIL: ${{ secrets.SEC_EMAIL }}
         run: |
@@ -56,7 +83,7 @@ jobs:
           for attempt in 1 2 3 4 5; do
             git add docs/data
             if git diff --cached --quiet; then echo "No changes."; DONE=true; break; fi
-            git commit -q -m "Data update $(date -u +%Y-%m-%d)"
+            git commit -q -m "Data update $(date -u '+%Y-%m-%d %H:%M')"
             if git push; then DONE=true; break; fi
             echo "The site changed meanwhile (e.g. a company was added); rebuilding on top of it (attempt $attempt)"
             git fetch origin && git reset --hard "origin/${GITHUB_REF_NAME}"
@@ -65,12 +92,14 @@ jobs:
           done
           if [ "$DONE" != "true" ]; then
             echo "The update could not be published after 5 attempts."
-            exit 1   # the job fails, so GitHub emails the owner
+            exit 1
           fi
 
-      - name: Report companies that failed the checks
-        # only the main daily run (or a manual run) reports, so a brief SEC hiccup doesn't email every hour
-        if: steps.build.outcome == 'failure' && (github.event_name != 'schedule' || github.event.schedule == '30 6 * * *')
+      - name: Report problems
+        # only the main daily run (or a manual run) reports, so a brief hiccup doesn't email every hour;
+        # the next hourly run simply tries again
+        if: (steps.build.outcome == 'failure' || steps.publish.outcome == 'failure') && (github.event_name != 'schedule' || github.event.schedule == '30 6 * * *')
         run: |
-          echo "Some companies failed the data checks and kept their previous data. See the build step log."
+          echo "Build: ${{ steps.build.outcome }} / publish: ${{ steps.publish.outcome }}."
+          echo "Companies that failed the data checks kept their previous data. See the step logs above."
           exit 1

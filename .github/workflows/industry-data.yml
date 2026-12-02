@@ -6,27 +6,44 @@ on:
   workflow_dispatch:         # "Run workflow" button for a manual refresh
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: industry-data
   cancel-in-progress: false
 
 jobs:
+  # Tests run in their own job WITHOUT write access; the test tool is installed only at the exact
+  # version and checksum in requirements-test.txt.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test runner (pinned by checksum)
+        run: pip install --require-hashes -r requirements-test.txt
+      - name: Run tests (stop here if any fail)
+        run: python -m pytest -q -p no:cacheprovider
+
   industry:
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: Run tests (stop here if any fail)
-        run: |
-          pip install pytest
-          python -m pytest -q -p no:cacheprovider
 
       - name: Collect industry figures from the SEC
         env:

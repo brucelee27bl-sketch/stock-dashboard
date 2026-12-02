@@ -9,8 +9,7 @@ on:
     types: [opened]
 
 permissions:
-  contents: write
-  issues: write
+  contents: read
 
 # One group per request, so quick successive requests never cancel each other.
 # Pushes are retried on top of the latest version (see "Build and publish").
@@ -19,10 +18,35 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  manage:
+  # Tests run in their own job WITHOUT write access; the test tool is installed only at the exact
+  # version and checksum in requirements-test.txt.
+  test:
     if: github.event.issue.user.login == github.repository_owner
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test runner (pinned by checksum)
+        run: pip install --require-hashes -r requirements-test.txt
+      - name: Run tests (stop here if any fail)
+        run: python -m pytest -q -p no:cacheprovider
+
+  manage:
+    needs: test
+    # runs even if the tests failed, so the issue gets a reply saying nothing changed
+    if: always() && github.event.issue.user.login == github.repository_owner
+    runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: write
+      issues: write
     steps:
       - uses: actions/checkout@v4
 
@@ -30,13 +54,9 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Run tests (stop here if any fail)
-        run: |
-          pip install pytest
-          python -m pytest -q -p no:cacheprovider
-
       - name: Apply the request to the company list
         id: apply
+        if: needs.test.result == 'success'
         env:
           SEC_EMAIL: ${{ secrets.SEC_EMAIL }}
           TITLE: ${{ github.event.issue.title }}

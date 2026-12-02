@@ -5,6 +5,10 @@
 const $ = (sel, el = document) => el.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+document.addEventListener("click", (e) => {
+  if (e.target.closest("[data-close]")) e.target.closest("dialog")?.close();
+});
+
 async function load(path) {
   const r = await fetch(path, { cache: "no-cache" });
   if (!r.ok) throw new Error(`Could not load ${path}`);
@@ -231,7 +235,7 @@ async function openFindings(ticker, name) {
     document.body.appendChild(dlg);
     dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
   }
-  dlg.innerHTML = `<div class="dh"><h2>Findings — ${esc(name || ticker)}</h2><button class="btn" onclick="this.closest('dialog').close()">Close</button></div><div class="db">Loading…</div>`;
+  dlg.innerHTML = `<div class="dh"><h2>Findings — ${esc(name || ticker)}</h2><button class="btn" data-close>Close</button></div><div class="db">Loading…</div>`;
   dlg.showModal();
   try {
     const [data, co] = await Promise.all([load(`data/findings/${ticker}.json`), load(`data/${ticker}.json`)]);
@@ -265,7 +269,7 @@ function header(updated) {
     <nav><a href="index.html">My companies</a><a href="findings.html">Findings log</a></nav>
     <div class="search"><input id="search" type="search" autocomplete="off" placeholder="Search any US company — name or ticker"
       aria-label="Search any US-listed company by name or ticker"><div id="search-results" class="search-results" hidden></div></div>
-    <span class="updated">${updated ? `Data updated ${esc(updated)} · Source: SEC EDGAR` : ""}</span>`;
+    <span class="updated">${updated ? `Data last changed ${esc(updated)} · checked hourly on weekdays · Source: SEC EDGAR` : ""}</span>`;
   document.body.prepend(h);
   if (typeof initSearch === "function") initSearch();
 }

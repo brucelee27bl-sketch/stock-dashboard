@@ -41,8 +41,9 @@ def float_history(facts: dict, fin: dict, subs: dict) -> tuple[list[dict], list[
             continue
         tagged = _d(x["end"])
         fy_end = _d(rd[x["accn"]]) if x["accn"] in rd else None
-        if fy_end is None:  # older filing outside the recent list: the fiscal year ending 4-8 months after the date
-            fy_end = next((e for e in annual_ends if 120 <= (e - tagged).days <= 240), None)
+        if fy_end is None:  # older filing outside the recent list: the fiscal year that ended shortly before it was filed
+            filed = _d(x["filed"])
+            fy_end = next((e for e in reversed(annual_ends) if 0 <= (filed - e).days <= 130), None)
         if fy_end is None:
             continue
         expected = next((e for e in q2_ends if 120 <= (fy_end - e).days <= 240), None)
@@ -54,14 +55,17 @@ def float_history(facts: dict, fin: dict, subs: dict) -> tuple[list[dict], list[
                              "its date does not fit the filing's fiscal year.")
                 continue
             when = expected
+            while when.weekday() >= 5:  # the cover figure is for the last business day of the quarter
+                when -= timedelta(days=1)
             note = (f"The filing's data dates this figure {tagged.isoformat()}, which does not fit its fiscal year; "
-                    f"shown at the end of the company's second fiscal quarter ({expected.isoformat()}), the date the "
-                    "10-K cover uses for this figure.")
-        k = fy_end.isoformat()
-        if k not in by_fy_end or x["filed"] > by_fy_end[k]["filed"]:
-            by_fy_end[k] = {"date": when.isoformat(), "fyEnd": k, "v": float(x["val"]), "p": x["accn"],
-                            "form": x["form"], "filed": x["filed"], "dateNote": note}
-    hist = sorted(by_fy_end.values(), key=lambda h: h["date"])
+                    f"shown at the last weekday of the company's second fiscal quarter ({when.isoformat()}), "
+                    "the day the 10-K cover figure refers to.")
+        by_fy_end.setdefault(fy_end.isoformat(), []).append(
+            {"date": when.isoformat(), "fyEnd": fy_end.isoformat(), "v": float(x["val"]), "p": x["accn"],
+             "form": x["form"], "filed": x["filed"], "dateNote": note})
+    # per fiscal year: the latest filed figure first (an amendment replaces the original) ...
+    cands = {k: sorted(c, key=lambda h: h["filed"], reverse=True) for k, c in by_fy_end.items()}
+    hist = sorted((c[0] for c in cands.values()), key=lambda h: h["date"])
 
     # scale check against the neighbouring years
     def far(a, b):
@@ -79,6 +83,15 @@ def float_history(facts: dict, fin: dict, subs: dict) -> tuple[list[dict], list[
         else:
             odd = False
         if odd:
+            # ... unless it fails the scale check while an earlier filing for the same year fits its neighbours
+            nb = [v[j] for j in (i - 1, i + 1) if 0 <= j < len(v)]
+            alt = next((c for c in cands[h["fyEnd"]][1:] if not any(far(c["v"], n) for n in nb)), None)
+            if alt:
+                notes.append(f"For {h['date']}, the {h['form']} filed {h['filed']} gives a figure more than {JUMP:.0f} "
+                             f"times the neighbouring years (a data-entry error); the {alt['form']} filed {alt['filed']} "
+                             "figure is shown instead.")
+                keep.append(alt)
+                continue
             notes.append(f"The figure for {h['date']} ({h['form']} filed {h['filed']}) is not shown: it is more than "
                          f"{JUMP:.0f} times the neighbouring years, which points to a data-entry error in the filing's data.")
             continue
@@ -109,6 +122,14 @@ def live_inputs(fin: dict) -> dict | None:
     if not q or not cs:
         return None
     t = q.get("ttm", {})
+    # The cover share count must be recent and match the shares the earnings are spread over; otherwise it is
+    # probably one class of several (or out of date), and price x shares would be wrong.
+    if (_d(q["end"]) - _d(cs["date"])).days > 240:
+        return {"unavailable": "The company's latest share count in the SEC data is too old to calculate a market value."}
+    dil = (q.get("values", {}).get("dilutedShares") or {}).get("v")
+    if dil and not 0.7 <= cs["v"] / dil <= 1.3:
+        return {"unavailable": "Not available for this company: its share count on the filing cover does not match the "
+                               "shares its earnings are spread over — usually because it has several share classes."}
 
     def f(k):
         x = t.get(k)

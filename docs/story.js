@@ -68,7 +68,7 @@ function wordsDialog(title, terms) {
     document.body.appendChild(dlg);
     dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
   }
-  dlg.innerHTML = `<div class="dh"><h2>${esc(title)}</h2><button class="btn" onclick="this.closest('dialog').close()">Close</button></div>
+  dlg.innerHTML = `<div class="dh"><h2>${esc(title)}</h2><button class="btn" data-close>Close</button></div>
     <div class="db">${terms.map(glossaryEntryHTML).join("")}</div>`;
   dlg.showModal();
 }
@@ -202,15 +202,20 @@ function floatHTML(sec, co) {
   const h = sec.floatHistory || [];
   const L = (p, t) => `<a class="v" href="${secIndex(co.cik, p)}" target="_blank" rel="noopener">${t}</a>`;
   const C = `<span class="calc">Calculated</span>`;
-  const rows = h.slice().reverse().map((r) => `<tr><td data-l="Date">${esc(r.date)}${r.dateNote ? `<span class="chg" title="${esc(r.dateNote)}">date corrected ⓘ</span>` : ""}</td>
+  const row = (r) => `<tr><td data-l="Date">${esc(r.date)}${r.dateNote ? `<span class="chg" title="${esc(r.dateNote)}">date corrected ⓘ</span>` : ""}</td>
     <td data-l="Public float">${L(r.p, esc(fmt(r.v, "money")))}<span class="chg">${esc(r.form)} filed ${esc(r.filed)}</span></td>
-    <td data-l="Revenue (12 months)">${r.revenue ? esc(fmt(r.revenue.v, "money")) : `<span class="nr">Not reported</span>`}</td>
+    <td data-l="Revenue (12 months)">${r.revenue ? `${esc(fmt(r.revenue.v, "money"))} ${C}` : `<span class="nr">Not reported</span>`}</td>
     <td data-l="Float ÷ revenue">${r.ps ? `${esc(fmt(r.ps, "x"))} ${C}` : "—"}</td>
     <td data-l="Float ÷ net income">${r.pe ? `${esc(fmt(r.pe, "x"))} ${C}` : r.loss ? "Loss" : "—"}</td>
-    ${sec.bank ? "" : `<td data-l="FCF ÷ float">${r.fcfYield != null ? `${esc(fmt(r.fcfYield, "pct"))} ${C}` : "—"}</td>`}</tr>`).join("");
+    ${sec.bank ? "" : `<td data-l="FCF ÷ float">${r.fcfYield != null ? `${esc(fmt(r.fcfYield, "pct"))} ${C}` : "—"}</td>`}</tr>`;
+  const all = h.slice().reverse();
+  const head = `<thead><tr><th>Date</th><th>Public float</th><th>Revenue (12 months)</th><th>Float ÷ revenue</th><th>Float ÷ net income</th>${sec.bank ? "" : "<th>FCF ÷ float</th>"}</tr></thead>`;
+  const rows = all.slice(0, 5).map(row).join("");
+  const older = all.length > 5 ? `<details class="older"><summary>Show ${all.length - 5} earlier years</summary>
+    <div class="table-wrap stack"><table>${head}<tbody>${all.slice(5).map(row).join("")}</tbody></table></div></details>` : "";
   const notes = [...(sec.floatNotes || []), ...h.filter((r) => r.dateNote).map((r) => r.dateNote)];
   return (rows ? `<h3 class="sub-q">Each year, from the company's 10-K cover (public — the same for everyone)</h3>
-    <div class="table-wrap stack"><table><thead><tr><th>Date</th><th>Public float</th><th>Revenue (12 months)</th><th>Float ÷ revenue</th><th>Float ÷ net income</th>${sec.bank ? "" : "<th>FCF ÷ float</th>"}</tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="table-wrap stack"><table>${head}<tbody>${rows}</tbody></table></div>${older}
     <p class="small muted">The 12-month figures are the sum of the four quarters to that date (Calculated). Because the public float leaves out insiders' shares, these multiples are lower than the usual P/E and P/S.${sec.bank ? " Free cash flow measures are not shown for banks and lenders: their cash flow mostly reflects lending activity (loans made and repaid), not the business's spare cash." : ""}</p>`
     : `<p class="nr">The company's 10-K cover figures are not available in the SEC data.</p>`) +
     (notes.length ? `<p class="small muted">${notes.map(esc).join(" ")}</p>` : "");
@@ -223,19 +228,24 @@ function marketOpen(d = new Date()) {
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", hour: "numeric", minute: "numeric", hourCycle: "h23" })
     .formatToParts(d).map((x) => [x.type, x.value]));
   const m = +p.hour * 60 + +p.minute;
-  return !["Sat", "Sun"].includes(p.weekday) && m >= 570 && m < 960;  // 9:30–16:00 New York (holidays not checked)
+  return !["Sat", "Sun"].includes(p.weekday) && m >= 570 && m < 960;  // 9:30–16:00 New York (on holidays it shows the last price)
 }
 function initLive(sec, co, root) {
   const inp = sec.live;
-  let timer = null;
+  let timer = null, run = 0;
+  const symbol = co.ticker.replace(/-/g, ".");  // SEC writes BRK-B, Finnhub BRK.B
   const askKey = () => {
     const k = prompt("Paste your free Finnhub API key.\n\nIt is saved only in this browser on this device (not on the website, not on GitHub). Remove it any time with the 'Remove key' button.");
     if (k && k.trim()) { localStorage.setItem(LIVE_KEY, k.trim()); draw(); }
   };
+  // while the market is closed, check every 5 minutes (without calling Finnhub) whether it has opened
+  const waitForOpen = () => { timer = setTimeout(() => (marketOpen() ? draw() : waitForOpen()), 5 * 60000); };
   const draw = async () => {
     clearTimeout(timer);
+    const me = ++run;  // a newer call replaces this one (no double refresh chains)
     const key = localStorage.getItem(LIVE_KEY);
     if (!inp) { root.innerHTML = ""; return; }
+    if (inp.unavailable) { root.innerHTML = `<div class="live-box"><b>Today's price and measures — private view</b><p class="nr">${esc(inp.unavailable)}</p></div>`; return; }
     if (!key) {
       root.innerHTML = `<div class="live-box"><b>Today's price and measures — private view</b>
         <p class="small">Prices come from a third party (Finnhub) and its free plan is for personal use only, so they are not published on this site.
@@ -244,22 +254,24 @@ function initLive(sec, co, root) {
       $("#live-add", root).onclick = askKey;
       return;
     }
-    let q;
+    let q, badKey = false;
     try {
-      const r = await fetch(`https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(co.ticker)}&token=${encodeURIComponent(key)}`, { cache: "no-store" });
-      if (r.status === 401 || r.status === 403) throw new Error("Finnhub did not accept the key (check it, or the free plan may not cover this)");
+      const r = await fetch(`https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(symbol)}&token=${encodeURIComponent(key)}`, { cache: "no-store" });
+      if (r.status === 401 || r.status === 403) { badKey = true; throw new Error("Finnhub did not accept the key (check it, or the free plan may not cover this)"); }
       if (r.status === 429) throw new Error("Finnhub's free limit was reached — it will try again in a minute");
       if (!r.ok) throw new Error(`Finnhub answered ${r.status}`);
       q = await r.json();
       if (!q || !q.c) throw new Error("Finnhub has no current price for this ticker");
     } catch (e) {
+      if (me !== run) return;
       root.innerHTML = `<div class="live-box"><b>Today's price — private view</b><p class="nr">${esc(e.message)}.</p>
         <button class="btn" id="live-rm">Remove key</button> <button class="btn" id="live-add">Change key</button></div>`;
       $("#live-rm", root).onclick = () => { localStorage.removeItem(LIVE_KEY); draw(); };
       $("#live-add", root).onclick = askKey;
-      timer = setTimeout(draw, 60000);
+      if (!badKey) timer = setTimeout(draw, 60000);  // a rejected key is not retried
       return;
     }
+    if (me !== run) return;
     const price = q.c, mcap = price * inp.shares;
     const when = q.t ? new Date(q.t * 1000).toLocaleString() : "";
     const chg = q.pc ? (price - q.pc) / q.pc : null;
@@ -273,14 +285,14 @@ function initLive(sec, co, root) {
       <p class="small third-party">Third-party price (Finnhub) — not from the company or the SEC. Shown only in this browser.</p>
       <div class="table-wrap stack"><table><tbody>
       ${line("Market value", "market_cap", esc(fmt(mcap, "money")) + " " + C("price × shares"), `price × ${Math.round(inp.shares).toLocaleString("en-US")} shares outstanding on ${esc(inp.sharesDate)} (<a href="${secIndex(co.cik, inp.sharesAccn)}" target="_blank" rel="noopener">filing cover</a>)`)}
-      ${line("P/E", "pe_ratio", ni > 0 ? esc(fmt(mcap / ni, "x")) + " " + C("market value ÷ net income") : "Not meaningful (loss)", `market value ÷ net income of the 12 months to ${esc(inp.quarter)} (${ni != null ? esc(fmt(ni, "money")) : "Not reported"})`)}
+      ${line("P/E", "pe_ratio", ni == null ? "Not reported" : ni > 0 ? esc(fmt(mcap / ni, "x")) + " " + C("market value ÷ net income") : "Not meaningful (loss)", `market value ÷ net income of the 12 months to ${esc(inp.quarter)} (${ni != null ? esc(fmt(ni, "money")) : "Not reported"})`)}
       ${line("P/S", "ps_ratio", rev > 0 ? esc(fmt(mcap / rev, "x")) + " " + C("market value ÷ revenue") : "Not reported", `market value ÷ revenue of the 12 months to ${esc(inp.quarter)} (${rev != null ? esc(fmt(rev, "money")) : "Not reported"})`)}
       ${sec.bank ? "" : line("FCF yield", "fcf_yield", fcf != null ? esc(fmt(fcf / mcap, "pct")) + " " + C("free cash flow ÷ market value") : "Not reported", `free cash flow of the 12 months to ${esc(inp.quarter)} ÷ market value`)}
       </tbody></table></div>
       <p class="small muted">Facts only — these numbers do not say whether the share is cheap or expensive.
         <button class="btn" id="live-rm">Remove key from this browser</button></p></div>`;
     $("#live-rm", root).onclick = () => { localStorage.removeItem(LIVE_KEY); draw(); };
-    if (open) timer = setTimeout(draw, 60000);
+    if (open) timer = setTimeout(draw, 60000); else waitForOpen();
   };
   draw();
 }
@@ -294,8 +306,18 @@ function autoRefresh(path, updated) {
     if (document.hidden || document.querySelector("dialog[open]")) return;
     const d = await load(path).catch(() => null);
     if (d && d.updated && updated && d.updated !== updated) {
-      sessionStorage.setItem("keepScroll", String(window.scrollY));
-      location.reload();
+      const busy = document.activeElement?.matches("input, textarea, select") || document.querySelector("details[open]");
+      if (!busy) {
+        sessionStorage.setItem("keepScroll", String(window.scrollY));
+        location.reload();
+      } else if (!document.getElementById("new-data-bar")) {
+        const bar = document.createElement("div");
+        bar.id = "new-data-bar";
+        bar.className = "new-data-bar";
+        bar.innerHTML = `New data is available. <button class="btn">Show it</button>`;
+        bar.querySelector("button").onclick = () => { sessionStorage.setItem("keepScroll", String(window.scrollY)); location.reload(); };
+        document.body.appendChild(bar);
+      }
     }
   }, 5 * 60 * 1000);
 }
