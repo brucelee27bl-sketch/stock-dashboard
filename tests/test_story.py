@@ -145,3 +145,31 @@ def test_no_debt_spending_pairing_when_small(stories):
     """AMD: debt +$3.86B but only $221M of buybacks -> no side-by-side sentence (would suggest a link)."""
     owes = next(s for s in stories["AMD"]["sections"] if s["id"] == "owes")
     assert not any("Debt rose by" in text(s) for s in owes["sentences"])
+
+
+# ---- Direction parts and big-change rules (colour stage) -----------------------------------------
+def test_direction_part_and_badge_threshold():
+    from scripts.story import D
+    assert D("up", 0.25) == {"dir": "up", "text": "up 25.0%", "big": True}
+    assert D("down", 0.19) ["big"] is False
+    assert D("up", 0.19996)["big"] is True          # shown as 20.0% -> badge, so text and badge always agree
+    assert D("up", 0.00004) == "unchanged"           # never "up 0.0%"
+
+
+def test_big_changes_rules():
+    from scripts.story import big_changes
+    def fin(cur, prev):
+        q = lambda fy, v: {"fy": fy, "q": 3, "label": f"Q3 FY{fy}", "end": f"{fy}-09-30", "ttm": {},
+                           "values": {"revenue": {"v": v, "s": ["a"], "p": "a", "filed": "x"}}}
+        return {"quarterly": [q(2025, prev), q(2026, cur)], "coverShares": []}
+    assert [b["label"] for b in big_changes(fin(130, 100))] == ["Revenue"]   # +30%
+    assert big_changes(fin(110, 100)) == []                                   # +10%: no badge
+    assert big_changes(fin(50, -20)) == []                                    # from a loss: % not meaningful
+    assert big_changes(fin(-50, 20)) == []                                    # to a negative figure
+    assert big_changes(fin(900, 100)) == []                                   # over +500%: not shown as a %
+
+
+def test_big_changes_real_data(stories):
+    # AMD Q3 FY2026: revenue 13,377 vs 9,246 (+44.7%), total debt 7,079 vs 3,220 (+119.8%)
+    big = {b["label"]: round(b["pct"] * 100, 1) for b in stories["AMD"]["bigChanges"]}
+    assert big["Revenue"] == 44.7 and big["Total debt"] == 119.8

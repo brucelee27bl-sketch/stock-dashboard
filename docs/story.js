@@ -10,7 +10,7 @@ function numText(p) {
 }
 
 /* Render one sentence: text, linked numbers (with a tappable "Calculated" label), and glossary words. */
-function partsHTML(input, cik) {
+function partsHTML(input, cik, showBig = true) {
   const parts = input.slice();  // work on a copy (punctuation is moved next to "Calculated" labels)
   let out = "";
   let skipNext = false;
@@ -28,7 +28,7 @@ function partsHTML(input, cik) {
     if (p.term) { out += termHTML(p.term, p.text); return; }
     if (p.dir) {
       out += `<span class="dir ${p.dir}">${p.dir === "up" ? "↑" : "↓"} ${esc(p.text)}</span>` +
-        (p.big ? ` <span class="big" title="Changed 20% or more compared with a year earlier">⚡ Big change</span>` : "");
+        (p.big && showBig ? ` <span class="big" title="Changed 20% or more compared with a year earlier">⚡ Big change</span>` : "");
       return;
     }
     if (p.hide) return;
@@ -212,7 +212,8 @@ function rowHTML(co) {
   return `<a class="co-row" role="listitem" href="company.html?t=${encodeURIComponent(co.ticker)}"
       title="${esc(co.about?.text ? firstSentences(co.about.text, 200) : co.name)}">
     <span class="r-star">${isFav(co.ticker) ? "★" : ""}</span>
-    <span class="r-name"><b>${esc(co.ticker)}</b> <span class="muted">${esc(co.name)}</span></span>
+    <span class="r-name"><b>${esc(co.ticker)}</b> <span class="muted">${esc(co.name)}</span>
+      ${bigs.length ? `<span class="r-bigs">${bigs.map((b) => `${esc(b.label)} <span class="dir ${b.dir}">${b.dir === "up" ? "↑" : "↓"} ${(b.pct * 100).toFixed(1)}%</span>`).join(" · ")}</span>` : ""}</span>
     <span class="r-q muted small">${st.latest ? esc(st.latest.label) : ""}${bigBadge ? `<br>${bigBadge}` : ""}</span>
     <span class="r-rev"><span class="muted small">Revenue</span> ${rev ? `<b>${esc(fmt(rev.v, "money"))}</b>` : '<span class="nr">Not reported</span>'} ${change}</span>
     <span class="r-ni"><span class="muted small">Net income</span> ${ni ? `<b>${esc(fmt(ni.v, "money"))}</b>` : '<span class="nr">Not reported</span>'} ${note}${stale}</span>
@@ -236,20 +237,24 @@ function cardHTML(co) {
 }
 
 /* Each question gets its own colour (validated colour-blind-safe palette) and icon. */
+/* Orange and teal are reserved for direction (↓ / ↑), and green is avoided (it reads as "good"),
+   so sections and charts use blue, pink, violet and amber only. */
 const ACCENTS = {
-  growing: ["--s1", "📈"], sells: ["--s2", "🛒"], profitable: ["--s7", "💰"], explain: ["--s7", "🔍"],
-  cash: ["--s3", "💵"], lending: ["--s3", "🏦"], owes: ["--s4", "⚖"], shares: ["--s5", "🧩"],
-  people: ["--s6", "👥"], where: ["--s2", "📍"], recent: ["--muted-acc", "🗞"],
+  growing: ["--s1", "📈"], sells: ["--s5", "🛒"], profitable: ["--s7", "💰"], explain: ["--s7", "🔍"],
+  cash: ["--s1", "💵"], lending: ["--s1", "🏦"], owes: ["--s4", "⚖"], shares: ["--s5", "🧩"],
+  people: ["--s4", "👥"], where: ["--s7", "📍"], recent: ["--muted-acc", "🗞"],
 };
+/* Second line in a two-line chart: validated pairs only (blue+pink, amber+blue, …). */
+const SECOND = { "--s1": "--s5", "--s4": "--s1", "--s5": "--s1", "--s7": "--s4" };
 
 /* "Big changes vs a year earlier" strip at the top of a company page. */
 function bigStripHTML(bigs, cik) {
   if (!bigs.length) return `<p class="small muted">No key figure changed by 20% or more compared with a year earlier.</p>`;
   const money = (b) => b.label === "Shares outstanding" ? Math.round(b.to).toLocaleString("en-US") : fmt(b.to, "money");
   return `<div class="bigs"><span class="big">⚡ Big changes vs a year earlier</span>${bigs.map((b) =>
-    `<a class="chip" href="${b.p ? secIndex(cik, b.p) : "#"}" target="_blank" rel="noopener"
+    `<${b.p ? "a" : "span"} class="chip" ${b.p ? `href="${secIndex(cik, b.p)}" target="_blank" rel="noopener"` : ""}
        title="${esc(b.label)}: ${esc(b.label === "Shares outstanding" ? Math.round(b.from).toLocaleString("en-US") : fmt(b.from, "money"))} → ${esc(money(b))} (${esc(b.basis)}). Opens the filing.">
-       ${esc(b.label)} <span class="dir ${b.dir}">${b.dir === "up" ? "↑" : "↓"} ${(b.pct * 100).toFixed(1)}%</span></a>`).join("")}</div>`;
+       ${esc(b.label)} <span class="dir ${b.dir}">${b.dir === "up" ? "↑" : "↓"} ${(b.pct * 100).toFixed(1)}%</span></${b.p ? "a" : "span"}>`).join("")}</div>`;
 }
 
 /* ================= COMPARE WITH ANOTHER COMPANY (same calendar years) ================= */
@@ -271,7 +276,7 @@ function yearValues(co, key) {
     let f = null;
     if (key === "revGrowth" && g.revenue?.yoy != null) f = { v: g.revenue.yoy, p: v.revenue?.p, c: "Calculated: change vs the previous fiscal year" };
     else if (key === "sharesChange" && g.dilutedShares?.yoy != null) f = { v: g.dilutedShares.yoy, p: v.dilutedShares?.p, c: "Calculated: change vs the previous fiscal year" };
-    else if (key === "fcfMargin" && v.fcf && v.revenue && v.revenue.v > 0) f = { v: v.fcf.v / v.revenue.v, p: v.fcf.p, c: "Calculated: free cash flow ÷ revenue" };
+    else if (key === "fcfMargin" && co.kind !== "bank" && v.fcf && v.revenue && v.revenue.v > 0) f = { v: v.fcf.v / v.revenue.v, p: v.fcf.p, c: "Calculated: free cash flow ÷ revenue" };
     else if (v[key]) f = v[key];
     // the calendar year in which most of the fiscal year falls (its middle), e.g. Feb 2025–Jan 2026 -> 2025
     const mid = new Date((Date.parse(a.start) + Date.parse(a.end)) / 2).getUTCFullYear();
@@ -294,7 +299,8 @@ function initCompare(co) {
       <label>Measure <select id="cmp-metric">${CMP_METRICS.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select></label>
     </div>
     <div class="legend" id="cmp-legend"></div><div id="cmp-chart"></div>
-    <div class="table-wrap"><table id="cmp-table"></table></div>
+    <div id="cmp-banknote"></div>
+    <div class="table-wrap cmp-wrap"><table id="cmp-table"></table></div>
     <p class="small muted">All figures are worked out from each company's own filings; click a figure to open the filing it comes from.
       Different industries (for example a bank and a chipmaker) often have very different typical margins.</p>`;
   const cache = {};
@@ -305,10 +311,17 @@ function initCompare(co) {
     const oc = cache[other];
     const a = yearValues(co, key), b = yearValues(oc, key);
     const years = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort().slice(-10);
-    const cell = (f, c) => f ? `${valueHTML(f, key, c.cik, { badges: false })}<span class="chg">${esc(f.label)}</span>` : `<span class="nr">Not reported</span>`;
+    const isChange = key === "revGrowth" || key === "sharesChange";
+    const cell = (f, c) => !f ? `<span class="nr">Not reported</span>`
+      : (isChange ? `<a class="v" href="${f.p ? secIndex(c.cik, f.p) : "#"}" target="_blank" rel="noopener">${pct(f.v)}</a>${f.c ? calcBadge(f.c) : ""}`
+                  : valueHTML(f, key, c.cik)) + `<span class="chg">${esc(f.label)}</span>`;
+    const bank = [co, oc].filter((c) => c.kind === "bank");
+    $("#cmp-banknote").innerHTML = bank.length ? `<div class="note">${bank.map((c) => esc(c.ticker)).join(", ")} is a bank. For a bank,
+      debt-to-equity leaves out customer deposits (its main source of funding), and operating cash flow includes loans it makes,
+      so free cash flow margin is not shown for banks and debt-to-equity does not compare like-for-like with other companies.</div>` : "";
     $("#cmp-table").innerHTML = `<thead><tr><th>Calendar year</th><th>${esc(co.ticker)}</th><th>${esc(oc.ticker)}</th></tr></thead><tbody>` +
       years.slice().reverse().map((y) => `<tr><td>${y}</td><td>${cell(a[y], co)}</td><td>${cell(b[y], oc)}</td></tr>`).join("") + "</tbody>";
-    const series = [[co, a, "var(--s1)"], [oc, b, "var(--s2)"]].map(([c, vals, color]) => ({
+    const series = [[co, a, "var(--s1)"], [oc, b, "var(--s5)"]].map(([c, vals, color]) => ({
       name: c.ticker, color, points: years.map((y) => ({ x: y, y: vals[y] ? vals[y].v : null, label: vals[y] ? `${y} (${vals[y].label})` : y })) }));
     $("#cmp-legend").innerHTML = series.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join("") +
       `<span>${esc(label)} · ${termHTML("calculated", "Calculated")} from the filings</span>`;
@@ -372,8 +385,8 @@ async function initStory() {
         : `<p>No company reports were filed in the last ${sec.days} days.</p>`;
       if (sec.insiderCount) body += `<p class="small muted">Not listed: ${sec.insiderCount} insider trading forms (Forms 3, 4, 5 and 144) filed in the same period.</p>`;
     } else {
-      const sents = (sec.sentences || []).map((s) => `<p>${partsHTML(s, co.cik)}</p>`);
-      if (sec.notes?.length) sents.splice(1, 0, `<div class="note-box"><b>Note — items outside the main business this quarter:</b>${sec.notes.map((s) => `<p>${partsHTML(s, co.cik)}</p>`).join("")}</div>`);
+      const sents = (sec.sentences || []).map((s, j) => `<p>${partsHTML(s, co.cik, j === 0)}</p>`);  // ⚡ on the headline sentence only
+      if (sec.notes?.length) sents.splice(1, 0, `<div class="note-box"><b>Note — items outside the main business this quarter:</b>${sec.notes.map((s) => `<p>${partsHTML(s, co.cik, false)}</p>`).join("")}</div>`);
       body = (sec.intro ? `<p>${esc(sec.intro)}</p>` : "") + sents.join("");
       if (sec.quotes?.length) body += sec.quotes.map(quoteHTML).join("");
       if (sec.changes) body += changesHTML(sec.changes);
@@ -381,7 +394,7 @@ async function initStory() {
       if (sec.footnote) body += `<p class="small muted">${esc(sec.footnote)}</p>`;
       if (sec.chart) body += `<h3 class="chart-title">${esc(sec.chart.title)}</h3><div class="legend" id="lg-${i}"></div><div id="ch-${i}"></div>`;
       if (sec.whereCash) {
-        body += `<h3 class="sub-q">Where did the cash go?</h3>` + sec.whereCash.sentences.map((s) => `<p>${partsHTML(s, co.cik)}</p>`).join("");
+        body += `<h3 class="sub-q">Where did the cash go?</h3>` + sec.whereCash.sentences.map((s) => `<p>${partsHTML(s, co.cik, false)}</p>`).join("");
         body += `<h3 class="chart-title">${esc(sec.whereCash.chart.title)}</h3><div class="legend" id="lg-${i}b"></div><div id="ch-${i}b"></div>`;
       }
     }
@@ -397,8 +410,8 @@ async function initStory() {
   });
 
   const drawAll = () => charts.forEach(([i, c, id]) => {
-    const own = `var(${(ACCENTS[id] || ["--s1"])[0]})`;
-    const colors = [own, own === "var(--s2)" ? "var(--s1)" : "var(--s2)"];  // second series: a different hue
+    const acc = (ACCENTS[id] || ["--s1"])[0];
+    const colors = [`var(${acc})`, `var(${SECOND[acc] || "--s5"})`];
     const series = (c.series || [{ name: c.title, points: c.points }]).map((s, j) => ({
       name: s.name, color: colors[j % colors.length],
       points: s.points.map((p) => ({ x: c.time ? new Date(p.x) : p.x, y: p.y, calc: p.calc, label: c.time ? `As of ${p.x}` : p.end ? `${p.x} (ended ${p.end})` : p.x })),

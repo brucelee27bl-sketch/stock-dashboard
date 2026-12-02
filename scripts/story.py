@@ -73,7 +73,10 @@ BIG_CHANGE = 0.20  # a change of 20% or more vs a year earlier is highlighted (u
 def D(direction: str, size: float):
     """A direction part ("up 12.3%"): shown with an arrow and a direction colour (not good/bad),
     and a "big change" badge when the change is 20% or more."""
-    return {"dir": direction, "text": f"{direction} {size * 100:.1f}%", "big": size >= BIG_CHANGE}
+    shown = round(size * 100, 1)
+    if shown == 0:
+        return "unchanged"
+    return {"dir": direction, "text": f"{direction} {shown:.1f}%", "big": shown >= BIG_CHANGE * 100}
 
 
 def T(key: str, text: str):
@@ -600,7 +603,7 @@ def people(fin, why, today: date):
             pf = {"v": pv["n"], "s": [pv["source"]["accn"]], "p": pv["source"]["accn"]}
             ch = (now["n"] - pv["n"]) / pv["n"]
             line += [", compared with ", N(pf, "shares"), " a year earlier (", D("up" if ch >= 0 else "down", abs(ch)),
-                     ", ", {"n": abs(ch), "k": "pct", "p": now["source"]["accn"], "hide": True,
+                     {"n": abs(ch), "k": "pct", "p": now["source"]["accn"], "hide": True,
                             "c": "Calculated: change between the two employee counts stated in the 10-Ks"}, ")"]
         s.append(line + [". (As stated in its annual reports; usually given as an approximate number.)"])
     qs = fin["quarterly"]
@@ -684,7 +687,7 @@ def big_changes(fin: dict) -> list[dict]:
         if not cur or not prev or prev["v"] <= 0 or cur["v"] < 0:
             continue
         ch = cur["v"] / prev["v"] - 1
-        if abs(ch) >= BIG_CHANGE and abs(ch) <= 5:
+        if round(abs(ch) * 100, 1) >= BIG_CHANGE * 100 and abs(ch) <= 5:
             out.append({"label": label, "dir": "up" if ch > 0 else "down", "pct": abs(ch), "from": prev["v"],
                         "to": cur["v"], "p": cur.get("p"), "basis": basis})
     return out

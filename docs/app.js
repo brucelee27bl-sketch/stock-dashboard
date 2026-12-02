@@ -46,6 +46,7 @@ function fmt(v, kind) {
 /* A change: arrow + direction colour (teal up / orange down). Colours show direction only, not good or bad. */
 function pct(p) {
   if (p == null) return "";
+  if (Math.abs(p * 100).toFixed(1) === "0.0") return `<span class="dir flat">unchanged</span>`;
   return `<span class="dir ${p >= 0 ? "up" : "down"}">${p >= 0 ? "↑" : "↓"} ${Math.abs(p * 100).toFixed(1)}%</span>`;
 }
 const KEY_HTML = `<p class="key">Colours show <b>direction only</b>, not good or bad:
