@@ -43,7 +43,7 @@ def fetch_page(url: str, retries: int = 4) -> str:
                 if resp.headers.get("Content-Encoding") == "gzip":
                     body = gzip.decompress(body)
                 return body.decode("utf-8", "replace")
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as e:
+        except OSError as e:  # HTTPError, URLError, timeouts and dropped connections are all OSErrors
             code = getattr(e, "code", None)
             if attempt < retries and (code is None or code in (429, 500, 502, 503, 504)):
                 time.sleep(2 ** attempt)
@@ -93,7 +93,11 @@ def company_figures(years: list[int]) -> dict[int, dict[int, dict]]:
             for cik, f in frame(tag, y).items():
                 per.setdefault(cik, {}).setdefault("revenueTags", {})[tag] = f
         for d in per.values():
-            tag, f = max(d["revenueTags"].items(), key=lambda kv: kv[1]["v"])
+            if "RevenuesNetOfInterestExpense" in d["revenueTags"]:  # lenders: net revenue, as on the company pages
+                tag = "RevenuesNetOfInterestExpense"
+                f = d["revenueTags"][tag]
+            else:
+                tag, f = max(d["revenueTags"].items(), key=lambda kv: kv[1]["v"])
             d["revenue"] = {**f, "tag": tag}
         for key, tag in OTHER.items():
             for cik, f in frame(tag, y).items():
@@ -133,7 +137,19 @@ def ratios(cur: dict, prev: dict | None) -> dict[str, dict]:
                 out[key] = {"v": f["v"] / rev["v"], "accn": f["accn"], "start": f["start"], "end": f["end"]}
         # growth: the same revenue tag in both years (a change of tag would not be a real change)
         tags = (prev or {}).get("revenueTags", {})
-        pr = tags.get(rev.get("tag")) if rev.get("tag") else (prev or {}).get("revenue")
+        cur_tags = cur.get("revenueTags", {})
+        if rev.get("tag") and rev["tag"] in tags:
+            pr = tags[rev["tag"]]
+        elif rev.get("tag"):
+            common = [t for t in cur_tags if t in tags]
+            if common:
+                t = max(common, key=lambda t: cur_tags[t]["v"])
+                rev = {**cur_tags[t], "tag": t}
+                pr = tags[t]
+            else:
+                pr = None
+        else:
+            pr = (prev or {}).get("revenue")
         if pr and pr["v"] > 0 and abs(rev["v"] / pr["v"] - 1) <= 5:
             out["revGrowth"] = {"v": rev["v"] / pr["v"] - 1, "accn": rev["accn"], "start": rev["start"], "end": rev["end"]}
     return out
@@ -215,8 +231,23 @@ def safe_to_publish(new: dict, old: dict | None, max_drop: float = 0.2) -> list[
                     continue
                 before = (o["metrics"]["revGrowth"].get(y) or {}).get("n", 0)
                 if before >= 10 and (st or {}).get("n", 0) < before * (1 - max_drop):
-                    problems.append(f"SIC {lv['range']} {y}: {before} → {(st or {}).get('n', 0)} companies")
+                    problems.append((sic, f"SIC {lv['range']} {y}: {before} → {(st or {}).get('n', 0)} companies"))
     return problems
+
+
+def merge_blocked(new: dict, old: dict, blocked: set[str], today: str) -> dict:
+    """Keep last week's figures for the industries whose counts dropped, but add everything else that is new
+    (new industries, new companies), and remember when the drop was first seen."""
+    out = json.loads(json.dumps(old))
+    for sic, sec in new["sectors"].items():
+        if sic not in blocked:
+            out["sectors"][sic] = sec
+    for t, c in new["companies"].items():
+        if c["sic"] not in blocked:
+            out["companies"][t] = c
+    out["blockedSince"] = old.get("blockedSince") or today
+    out["blockedIndustries"] = sorted(blocked)
+    return out
 
 
 # ---- entry --------------------------------------------------------------------------------------
@@ -265,11 +296,20 @@ def main(argv: list[str]) -> int:
     own_filing_links(data)
     old = json.loads(OUT.read_text(encoding="utf-8")) if OUT.exists() else None
     problems = safe_to_publish(data, old)
+    today = datetime.now(timezone.utc).date()
     if problems:
-        print("NOT published — company counts dropped sharply (likely missing SEC data); last week's data is kept:")
-        for x in problems[:20]:
-            print("  ", x)
-        return 1
+        since = (old or {}).get("blockedSince")
+        if since and (today - datetime.fromisoformat(since).date()).days >= 6:
+            print("Company counts are still lower a week later: treated as a real change and published.")
+        else:
+            blocked = {sic for sic, _ in problems}
+            print("Company counts dropped sharply for some industries (likely missing SEC data): their previous figures "
+                  "are kept this time (accepted if still lower next week). New industries and companies are added.")
+            for _, x in problems[:20]:
+                print("  ", x)
+            OUT.write_text(json.dumps(merge_blocked(data, old, blocked, today.isoformat()), separators=(",", ":")),
+                           encoding="utf-8")
+            return 1
     OUT.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
     print(f"Wrote {OUT.name}: {len(data['sectors'])} industries, years {data['years'][0]}–{data['years'][-1]}")
     return 0

@@ -93,3 +93,20 @@ def test_safety_check_blocks_a_sudden_drop():
     assert sectors.safe_to_publish(data(100), data(100)) == []
     assert sectors.safe_to_publish(data(60), data(100))           # 40% fewer companies: not published
     assert sectors.safe_to_publish(data(60), None) == []          # first run: nothing to compare with
+
+
+def test_blocked_industry_kept_but_new_ones_added():
+    old = {"sectors": {"1": {"name": "old"}}, "companies": {"A": {"sic": "1", "v": "old"}}}
+    new = {"sectors": {"1": {"name": "new"}, "2": {"name": "brand new"}},
+           "companies": {"A": {"sic": "1", "v": "new"}, "B": {"sic": "2", "v": "new"}}}
+    out = sectors.merge_blocked(new, old, {"1"}, "2026-12-06")
+    assert out["sectors"]["1"]["name"] == "old" and out["sectors"]["2"]["name"] == "brand new"
+    assert out["companies"]["A"]["v"] == "old" and out["companies"]["B"]["v"] == "new"
+    assert out["blockedSince"] == "2026-12-06"
+
+
+def test_bank_net_revenue_and_common_tag_growth():
+    cur = {"revenueTags": {"Revenues": f(50), "RevenueFromContractWithCustomerExcludingAssessedTax": f(45)},
+           "revenue": {**f(50), "tag": "Revenues"}}
+    prev = {"revenueTags": {"RevenueFromContractWithCustomerExcludingAssessedTax": f(40)}}
+    assert sectors.ratios(cur, prev)["revGrowth"]["v"] == pytest.approx(45 / 40 - 1)  # tag present in both years
