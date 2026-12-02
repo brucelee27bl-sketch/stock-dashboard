@@ -66,8 +66,10 @@ def extract_business(paras: list[str], max_chars: int = 700) -> str | None:
                     break
                 continue
             if re.search(r"forward-looking|cautionary|safe harbor|voluntary disclosures|^references in this|^table of contents|"
-                         r"fiscal year|52/53|53-week|52-week", x, re.I):  # boilerplate or calendar notes, not the business
+                         r"fiscal year|52/53|53-week|52-week|^when used in this|unless otherwise (indicated|stated|noted)|^as used in this", x, re.I):  # boilerplate or calendar notes, not the business
                 continue  # legal boilerplate, not a description of the business
+            if len(x) < 260 and re.search(r"\b(was|were) (incorporated|organized|formed)\b|\bunder the (ticker )?symbol\b", x, re.I):
+                continue  # a short note on where it was incorporated / listed says nothing about what it does
             out.append(x)
             if sum(len(o) for o in out) >= 300:
                 break
