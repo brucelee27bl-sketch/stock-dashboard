@@ -292,10 +292,12 @@ function industryCompanyValues(co, sectors, key) {
       : "Calculated from the SEC's calendar-year figures", label: `${f.start} to ${f.end}` };
   return out;
 }
-function medianCellHTML(f, kind) {
+function medianCellHTML(f, kind, key) {
   const st = f.st;
-  return `<span title="Median of ${st.n} companies (${esc(st.level.label)}, SEC codes ${esc(st.level.range)})">${esc(fmt(f.v, kind))}</span>${calcBadge(
-    `Calculated: the middle value of ${st.n} companies in ${st.level.label} (SEC industry codes ${st.level.range}), from the SEC's calendar-year data`)}`;
+  const val = key === "revGrowth" ? pct(f.v) : esc(fmt(f.v, kind));
+  return `<span title="Median of ${st.n} companies (${esc(st.level.label)}, SEC codes ${esc(st.level.range)})">${val}</span>${calcBadge(
+    `Calculated: the middle value of ${st.n} companies in ${st.level.label} (SEC industry codes ${st.level.range}), from the SEC's calendar-year data`)}` +
+    `<span class="chg">${st.level.level !== "industry" ? "Broader group, " : ""}SEC codes ${esc(st.level.range)} · ${st.n} companies</span>`;
 }
 
 function initIndustry(co, sectors) {
@@ -316,7 +318,9 @@ function initIndustry(co, sectors) {
       (each company's fiscal year as matched by the SEC to the nearest calendar year), so they can differ slightly from the fiscal-year
       figures above. The SEC's industry codes are broad and sometimes out of date; companies that label their figures differently are
       not included. When an industry has fewer than ${sectors.minCompanies} companies with data, a broader group of related industry codes is used
-      (shown in each row). Industry data updated ${esc(sectors.updated)}.
+      (shown in each row). Every company counts equally, whatever its size, so groups with many small companies can have
+      medians far from the largest companies'. Figures reported in currencies other than US dollars, and margins or growth beyond
+      ±500% (usually a sign that two figures do not share a definition), are left out. Industry data updated ${esc(sectors.updated)}.
       ${co.kind === "bank" ? " For banks only revenue growth and net margin are shown: gross and operating profit are not used by banks." : ""}</p>`;
   const draw = () => {
     const key = $("#ind-metric").value;
@@ -329,15 +333,20 @@ function initIndustry(co, sectors) {
       const med = st.median != null ? (key === "revGrowth" ? pct(st.median) : esc(fmt(st.median, "pct"))) +
         calcBadge(`Calculated: the middle value of ${st.n} companies in ${st.level.label} (SEC industry codes ${st.level.range})`)
         : `<span class="nr">Not enough companies (${st.n})</span>`;
-      const mid = st.median != null ? `${esc(fmt(st.p25, "pct"))} to ${esc(fmt(st.p75, "pct"))}` : "";
+      const mid = st.median != null ? `${esc(fmt(st.p25, "pct"))} to ${esc(fmt(st.p75, "pct"))}${calcBadge(
+        `Calculated: the 25th to 75th percentile of the ${st.n} companies — the middle half of the group`)}` +
+        (st.p75 - st.p25 > 1 ? `<span class="chg" style="white-space:normal">Very wide range: the companies in this group are very different from one another.</span>` : "") : "";
+      const yr = (sectors.incompleteYears || []).includes(y) ? `${y}<span class="chg">year not complete — companies so far</span>` : y;
       const grp = st.median != null ? `<span class="chg">${st.level.level !== "industry" ? `Broader group: ${esc(st.level.label)}, SEC codes ${esc(st.level.range)}` : esc(st.level.label)} · ${st.n} companies</span>` : "";
-      return `<tr><td>${y}</td><td>${me}</td><td>${med}${grp}</td><td>${mid}</td></tr>`;
+      return `<tr><td data-l="Calendar year">${yr}</td><td data-l="${esc(co.ticker)}">${me}</td><td data-l="Industry median">${med}${grp}</td><td data-l="Middle half">${mid}</td></tr>`;
     }).join("");
     $("#ind-table").innerHTML = `<thead><tr><th>Calendar year</th><th>${esc(co.ticker)}</th><th>Industry median</th><th>Middle half of companies</th></tr></thead><tbody>${rows}</tbody>`;
     const series = [{ name: co.ticker, color: "var(--s1)", points: years.map((y) => ({ x: y, y: mine[y] ? mine[y].v : null, label: y })) },
       { name: "Industry median", color: "var(--s4)", points: years.map((y) => { const st = industryStat(ind, key, y); return { x: y, y: st.median ?? null, label: `${y} (median of ${st.n})` }; }) }];
+    const lvls = new Set(years.map((y) => industryStat(ind, key, y).level.range));
     $("#ind-legend").innerHTML = series.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join("") +
-      `<span>${esc(SECTOR_LABELS[key])} · ${termHTML("calculated", "Calculated")}</span>`;
+      `<span>${esc(SECTOR_LABELS[key])} · ${termHTML("calculated", "Calculated")}</span>` +
+      (lvls.size > 1 ? `<span>Some years use a broader group of industry codes (see the table).</span>` : "");
     drawChart($("#ind-chart"), series, { type: "line", kind: "pct", height: 220 });
   };
   $("#ind-metric").onchange = draw;
@@ -384,7 +393,8 @@ function initCompare(co, sectors) {
   root.innerHTML = `<p>Pick a company on your site to compare ${esc(co.ticker)} with, year by year. Years are matched by the
       <b>calendar year in which most of each company's fiscal year falls</b> (fiscal years shown under each figure), using the same definitions for both.</p>
     <div class="controls">
-      <label>Compare with <select id="cmp-with">${ind ? `<option value="__industry__">Industry median — ${esc(ind.name)}</option>` : ""}${others.map((c) => `<option value="${esc(c.ticker)}">${esc(c.ticker)} — ${esc(c.name)}</option>`).join("")}</select></label>
+      <label>Compare with <select id="cmp-with">${others.map((c) => `<option value="${esc(c.ticker)}">${esc(c.ticker)} — ${esc(c.name)}</option>`).join("")}${ind ? `<option value="__industry__">Industry median — ${esc(ind.name)}</option>` : ""}</select></label>
+      <span id="cmp-intro-extra" class="small"></span>
       <label>Measure <select id="cmp-metric">${CMP_METRICS.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select></label>
     </div>
     <div class="legend" id="cmp-legend"></div><div id="cmp-chart"></div>
@@ -414,7 +424,7 @@ function initCompare(co, sectors) {
     }
     const years = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort().slice(-10);
     const isChange = key === "revGrowth" || key === "sharesChange";
-    const cell = (f, c) => f && f.median ? medianCellHTML(f, kind)
+    const cell = (f, c) => f && f.median ? medianCellHTML(f, kind, key)
       : !f ? `<span class="nr">Not reported</span>`
       : (isChange ? `<a class="v" href="${f.p ? secIndex(c.cik, f.p) : "#"}" target="_blank" rel="noopener">${pct(f.v)}</a>${f.c ? calcBadge(f.c) : ""}`
                   : valueHTML(f, key, c.cik)) + `<span class="chg">${esc(f.label)}</span>`;
@@ -425,7 +435,9 @@ function initCompare(co, sectors) {
       so free cash flow margin is not shown for banks and debt-to-equity does not compare like-for-like with other companies.</div>` : "";
     $("#cmp-table").innerHTML = `<thead><tr><th>Calendar year</th><th>${esc(co.ticker)}</th><th>${esc(oc.ticker)}</th></tr></thead><tbody>` +
       years.slice().reverse().map((y) => `<tr><td>${y}</td><td>${cell(a[y], co)}</td><td>${cell(b[y], oc)}</td></tr>`).join("") + "</tbody>";
-    const series = [[co, a, "var(--s1)"], [oc, b, "var(--s5)"]].map(([c, vals, color]) => ({
+    $("#cmp-intro-extra").innerHTML = other === "__industry__"
+      ? `Comparing with the <b>industry median</b> (${esc(ind.name)}): both use the SEC's calendar-year data, as in the industry section above.` : "";
+    const series = [[co, a, "var(--s1)"], [oc, b, other === "__industry__" ? "var(--s4)" : "var(--s5)"]].map(([c, vals, color]) => ({
       name: c.ticker, color, points: years.map((y) => ({ x: y, y: vals[y] ? vals[y].v : null, label: vals[y] ? `${y} (${vals[y].label})` : y })) }));
     $("#cmp-legend").innerHTML = series.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join("") +
       `<span>${esc(label)} · ${termHTML("calculated", "Calculated")} from the filings</span>`;
