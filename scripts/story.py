@@ -67,6 +67,15 @@ def NA(f: dict | None, kind: str = "money"):
     return {**n, "n": abs(n["n"])} if n else None
 
 
+BIG_CHANGE = 0.20  # a change of 20% or more vs a year earlier is highlighted (user's choice, 2026-12-02)
+
+
+def D(direction: str, size: float):
+    """A direction part ("up 12.3%"): shown with an arrow and a direction colour (not good/bad),
+    and a "big change" badge when the change is 20% or more."""
+    return {"dir": direction, "text": f"{direction} {size * 100:.1f}%", "big": size >= BIG_CHANGE}
+
+
 def T(key: str, text: str):
     return {"term": key, "text": text}
 
@@ -85,7 +94,7 @@ def change(cur: dict, prior: dict, kind: str = "money", base_words: str = "a yea
         if a == b:
             return ["unchanged from ", N(prior, kind), f" {base_words}"]
         word = "up" if a > b else "down"
-        return [f"{word} {abs(a / b - 1) * 100:.1f}% from ", N(prior, kind), f" {base_words}"]
+        return [D(word, abs(a / b - 1)), " from ", N(prior, kind), f" {base_words}"]
     return ["compared with ", N(prior, kind), f" {base_words}"]
 
 
@@ -590,9 +599,9 @@ def people(fin, why, today: date):
             pv = hc[1]
             pf = {"v": pv["n"], "s": [pv["source"]["accn"]], "p": pv["source"]["accn"]}
             ch = (now["n"] - pv["n"]) / pv["n"]
-            line += [", compared with ", N(pf, "shares"), f" a year earlier ({'up' if ch >= 0 else 'down'} ",
-                     {"n": abs(ch), "k": "pct", "p": now["source"]["accn"],
-                      "c": "Calculated: change between the two employee counts stated in the 10-Ks"}, ")"]
+            line += [", compared with ", N(pf, "shares"), " a year earlier (", D("up" if ch >= 0 else "down", abs(ch)),
+                     ", ", {"n": abs(ch), "k": "pct", "p": now["source"]["accn"], "hide": True,
+                            "c": "Calculated: change between the two employee counts stated in the 10-Ks"}, ")"]
         s.append(line + [". (As stated in its annual reports; usually given as an approximate number.)"])
     qs = fin["quarterly"]
     if qs:
@@ -646,4 +655,36 @@ def build_story(fin: dict, kind: str, filings: list[dict], today: date, quotes: 
                 recent(filings, today, quotes)]
     sections = [x for x in sections if x]
     return {"latest": {"label": last["label"], "start": last["start"], "end": last["end"]},
-            "sections": sections}
+            "bigChanges": big_changes(fin), "sections": sections}
+
+
+def big_changes(fin: dict) -> list[dict]:
+    """Key figures that moved 20% or more vs a year earlier (latest quarter, or last 12 months for cash flow).
+    Only % changes that are meaningful (both figures zero or positive, earlier one above zero)."""
+    qs = fin["quarterly"]
+    if not qs:
+        return []
+    last = qs[-1]
+    ya = _year_ago(qs, last) or {"values": {}, "ttm": {}}
+    rows = [("Revenue", last["values"].get("revenue"), ya["values"].get("revenue"), "quarter"),
+            ("Net income", last["values"].get("netIncome"), ya["values"].get("netIncome"), "quarter"),
+            ("Free cash flow (12 months)", last.get("ttm", {}).get("fcf"), ya.get("ttm", {}).get("fcf"), "12 months"),
+            ("Cash", last["values"].get("cash"), ya["values"].get("cash"), "quarter end"),
+            ("Total debt", last["values"].get("totalDebt"), ya["values"].get("totalDebt"), "quarter end")]
+    cs = fin.get("coverShares") or []
+    if cs:
+        now = cs[-1]
+        target = date.fromisoformat(now["date"]) - timedelta(days=365)
+        older = [c for c in cs if date.fromisoformat(c["date"]) <= target + timedelta(days=45)]
+        if older:
+            rows.append(("Shares outstanding", {"v": now["v"], "p": now["p"]}, {"v": older[-1]["v"], "p": older[-1]["p"]},
+                         "about a year"))
+    out = []
+    for label, cur, prev, basis in rows:
+        if not cur or not prev or prev["v"] <= 0 or cur["v"] < 0:
+            continue
+        ch = cur["v"] / prev["v"] - 1
+        if abs(ch) >= BIG_CHANGE and abs(ch) <= 5:
+            out.append({"label": label, "dir": "up" if ch > 0 else "down", "pct": abs(ch), "from": prev["v"],
+                        "to": cur["v"], "p": cur.get("p"), "basis": basis})
+    return out

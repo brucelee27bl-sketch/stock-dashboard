@@ -146,7 +146,7 @@ def build_company(ticker, meta, today, now, offline, new_since):
              "weeks5253": fin["weeks5253"], "summary": strip_internal(summary(fin)),
              "annualSummary": strip_internal(annual_summary(fin)), "about": about,
              "activeFindings": sum(1 for f in findings["findings"] if f["status"] == "active"),
-             "latest": story.get("latest"),
+             "latest": story.get("latest"), "bigChanges": story.get("bigChanges", []),
              "note": next((s.get("notes") or [None] for s in story["sections"] if s["id"] == "profitable"), [None])[0],
              "recent": [i for s in story["sections"] if s["id"] == "recent" for i in s["items"]
                         if i["date"] >= (today - timedelta(days=30)).isoformat()]}

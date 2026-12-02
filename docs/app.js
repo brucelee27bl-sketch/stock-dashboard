@@ -43,7 +43,14 @@ function fmt(v, kind) {
     default: return money(v);
   }
 }
-function pct(p) { return p == null ? "" : (p >= 0 ? "↑ " : "↓ ") + Math.abs(p * 100).toFixed(1) + "%"; }
+/* A change: arrow + direction colour (teal up / orange down). Colours show direction only, not good or bad. */
+function pct(p) {
+  if (p == null) return "";
+  return `<span class="dir ${p >= 0 ? "up" : "down"}">${p >= 0 ? "↑" : "↓"} ${Math.abs(p * 100).toFixed(1)}%</span>`;
+}
+const KEY_HTML = `<p class="key">Colours show <b>direction only</b>, not good or bad:
+  <span class="dir up">↑ up</span> <span class="dir down">↓ down</span> ·
+  <span class="big">⚡ Big change</span> = moved 20% or more compared with a year earlier.</p>`;
 const fyEndLabel = (mmdd, weeks5253) => {
   if (!mmdd) return "";
   if (weeks5253) return `52/53-week year ending on a weekday near ${["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][+mmdd.slice(0, 2) - 1]} ${+mmdd.slice(2)} (varies by year)`;
