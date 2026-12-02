@@ -82,6 +82,21 @@ def strip_internal(obj):
     return obj
 
 
+def regression_errors(ticker: str, fin: dict, prev: dict | None) -> list[str]:
+    """Guard against a partial or stale SEC response replacing good published data.
+    A newly added company (no previous page) has nothing to compare with."""
+    if not prev:
+        return []
+    errors = []
+    pq = prev.get("quarterly", [])
+    if pq and fin["quarterly"]:
+        if len(fin["quarterly"]) < len(pq):
+            errors.append(f"{ticker}: fewer quarters than the published data ({len(fin['quarterly'])} vs {len(pq)})")
+        if fin["quarterly"][-1]["end"] < pq[-1]["end"]:
+            errors.append(f"{ticker}: latest quarter is older than the published one")
+    return errors
+
+
 def build_company(ticker, meta, today, now, offline, new_since):
     """Build one company's files. Returns (files, watch_entry, errors, warnings)."""
     cik = meta[ticker]["cik"]
@@ -94,18 +109,11 @@ def build_company(ticker, meta, today, now, offline, new_since):
     filings = filings_list(subs, cik)
     prev_path = DOCS / f"{ticker}.json"
     prev = json.loads(prev_path.read_text(encoding="utf-8")) if prev_path.exists() else None
-    if prev:
+    fresh = []
+    if prev:  # a company that already has a published page
         known = {f["accn"] for f in prev.get("filings", [])}
         fresh = [{"ticker": ticker, "seen": today.isoformat(), **f} for f in filings if f["accn"] not in known]
-    else:
-        fresh = []
-        # Guard against a partial or stale SEC response replacing good data.
-        pq = prev.get("quarterly", [])
-        if pq and fin["quarterly"]:
-            if len(fin["quarterly"]) < len(pq):
-                errors.append(f"{ticker}: fewer quarters than the published data ({len(fin['quarterly'])} vs {len(pq)})")
-            if fin["quarterly"][-1]["end"] < pq[-1]["end"]:
-                errors.append(f"{ticker}: latest quarter is older than the published one")
+    errors += regression_errors(ticker, fin, prev)
     if errors:
         return {}, None, errors, warnings
 

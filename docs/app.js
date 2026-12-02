@@ -343,7 +343,8 @@ function renderDetails(co, root) {
       for (const k of ks) {
         const lbl = k === "roe" && st.view === "quarterly" ? "Return on equity (last 12 months)" : L[k];
         html += `<tr><td>${METRIC_TERM[k] ? termHTML(METRIC_TERM[k], lbl) : esc(lbl)}${DEFS[k] ? `<span class="chg" style="white-space:normal">${esc(DEFS[k])}</span>` : ""}</td>${cols.map((r) =>
-          `<td>${valueHTML(get(r, k), k, co.cik, k === "totalDebt" || k === "netDebt" ? { missing: noDebtLine(co) } : {})}${k === "roe" ? "" : changeHTML(r.growth?.[k], kindOf(k), basis, co.cik)}</td>`).join("")}</tr>`;
+          `<td>${!get(r, k) && r.dropped?.[k] ? `<span class="nr" title="${esc(r.dropped[k])}">Not shown ⓘ</span>`
+            : valueHTML(get(r, k), k, co.cik, k === "totalDebt" || k === "netDebt" ? { missing: noDebtLine(co) } : {})}${k === "roe" ? "" : changeHTML(r.growth?.[k], kindOf(k), basis, co.cik)}</td>`).join("")}</tr>`;
       }
     }
     $("#fin").innerHTML = html + "</tbody>";

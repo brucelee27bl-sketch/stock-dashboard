@@ -46,7 +46,8 @@ def html_to_paragraphs(html: str) -> list[str]:
     return [x for x in paras if x]
 
 
-HEAD = re.compile(r"^item\s*1\.?\s*[-–—:]?\s*business\.?$", re.I)
+# "Item 1. Business", "ITEM 1 – BUSINESS", "Items 1 and 2. Business and Properties"
+HEAD = re.compile(r"^items?\s*1(\s*(and|&)\s*2)?\.?\s*[-–—:]?\s*business(\s*(and|&)\s*properties)?[.:]?$", re.I)
 NEXT_ITEM = re.compile(r"^item\s*1a\b", re.I)
 
 
@@ -64,7 +65,8 @@ def extract_business(paras: list[str], max_chars: int = 700) -> str | None:
                 if out:
                     break
                 continue
-            if re.search(r"forward-looking|cautionary|safe harbor|voluntary disclosures|^references in this|^table of contents", x, re.I):
+            if re.search(r"forward-looking|cautionary|safe harbor|voluntary disclosures|^references in this|^table of contents|"
+                         r"fiscal year|52/53|53-week|52-week", x, re.I):  # boilerplate or calendar notes, not the business
                 continue  # legal boilerplate, not a description of the business
             out.append(x)
             if sum(len(o) for o in out) >= 300:

@@ -11,13 +11,20 @@ from datetime import date, timedelta
 def check_company(ticker: str, fin: dict, kind: str, today: date) -> tuple[list[str], list[str]]:
     errors, warnings = [], []
     A, Q = fin["annual"], fin["quarterly"]
-    if not A or not Q:
-        return [f"{ticker}: no annual or quarterly data extracted"], []
+    if not Q:
+        return [f"{ticker}: no quarterly data extracted"], []
 
-    latest = A[-1]["values"]
+    # Companies without an annual report in the data yet (e.g. recently listed) have no full-year figures:
+    # then the latest quarter must have them instead.
+    with_years = [a for a in A if "revenue" in a["values"] or "netIncome" in a["values"]]
+    if with_years:
+        latest, label = with_years[-1]["values"], f"latest fiscal year {with_years[-1]['label']}"
+    else:
+        latest, label = Q[-1]["values"], f"latest quarter {Q[-1]['label']}"
+        warnings.append(f"{ticker}: no full-year figures in the filing data yet; quarterly figures only")
     for k in ("revenue", "netIncome"):
         if k not in latest:
-            errors.append(f"{ticker}: latest fiscal year {A[-1]['label']} has no {k}")
+            errors.append(f"{ticker}: {label} has no {k}")
 
     recent_cut = (today - timedelta(days=5 * 366)).isoformat()
     for r in A + Q:

@@ -280,3 +280,51 @@ def test_sofi_bank_lines_match_filing(fins):
     assert v["deposits"]["v"] == 51_325_022_000
     assert v["netInterestIncome"]["v"] == 929_452_000
     assert v["noninterestIncome"]["v"] == 455_647_000
+
+
+# ---- Regression: newly added company (no previous page) and the partial-download guard ----------
+def test_regression_guard_new_and_existing_company(fins):
+    from scripts.build import regression_errors
+    fin = fins["AMD"]
+    assert regression_errors("NEW", fin, None) == []                      # a new company must not crash or fail
+    assert regression_errors("AMD", fin, {"quarterly": fin["quarterly"]}) == []
+    longer = {"quarterly": fin["quarterly"] + [{"end": "2099-12-31"}]}
+    errs = regression_errors("AMD", fin, longer)                          # fewer quarters / older than published
+    assert any("fewer quarters" in e for e in errs) and any("older" in e for e in errs)
+
+
+# ---- Generic robustness (found by the 25-company stress test) ---------------------------------
+def test_retail_calendar_periods():
+    # 12-12-12-16-week quarters: 16-week Q4, 24-week first half, 36-week nine months
+    assert period_class("2025-09-01", "2025-12-21") == "Q"      # 112 days
+    assert period_class("2025-09-01", "2026-02-15") == "H1"     # 168 days
+    assert period_class("2025-09-01", "2026-05-10") == "9M"     # 252 days
+
+
+def test_calendar_without_annual_report():
+    """A recently listed company has only quarterly reports: the year-to-date periods give the fiscal year."""
+    rows = [_fact("2026-01-01", "2026-03-31", 10, "q1", "2026-05-01", "10-Q"),
+            _fact("2026-01-01", "2026-06-30", 25, "q2", "2026-08-01", "10-Q"),
+            _fact("2026-04-01", "2026-06-30", 15, "q2", "2026-08-01", "10-Q")]
+    fin = extract({"facts": {"us-gaap": {"Revenues": {"units": {"USD": rows}},
+                                         "NetIncomeLoss": {"units": {"USD": rows}}}}})
+    assert [q["label"] for q in fin["quarterly"]] == ["Q1 FY2026", "Q2 FY2026"]
+    errors, warnings = check_company("NEW", fin, "standard", TODAY)
+    assert errors == [] and any("quarterly figures only" in w for w in warnings)
+
+
+def test_gross_profit_above_revenue_is_not_shown():
+    rows_rev = [_fact("2015-01-01", "2015-12-31", 100, "k", "2016-02-01")]
+    rows_gp = [_fact("2015-01-01", "2015-12-31", 150, "k", "2016-02-01")]
+    fin = extract({"facts": {"us-gaap": {"Revenues": {"units": {"USD": rows_rev}},
+                                         "GrossProfit": {"units": {"USD": rows_gp}},
+                                         "NetIncomeLoss": {"units": {"USD": rows_rev}}}}})
+    a = annual(fin, 2015)
+    assert "grossProfit" not in a and "revenue" in a
+
+
+def test_business_heading_variants():
+    from scripts.describe import HEAD
+    for h in ("Item 1. Business", "ITEM 1 – BUSINESS", "Item 1. Business:", "Items 1 and 2. Business and Properties"):
+        assert HEAD.match(h), h
+    assert not HEAD.match("Item 1A. Risk Factors")

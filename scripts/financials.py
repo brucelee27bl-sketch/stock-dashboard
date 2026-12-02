@@ -21,7 +21,6 @@ ADDITIVE = {
         "RevenueFromContractWithCustomerExcludingAssessedTax",
         "RevenueFromContractWithCustomerIncludingAssessedTax",
         "SalesRevenueNet",
-        "SalesRevenueGoodsNet",
     ],
     "grossProfit": ["GrossProfit"],
     "operatingIncome": ["OperatingIncomeLoss"],
@@ -124,12 +123,14 @@ def d(s: str) -> date:
 
 
 def period_class(start: str, end: str) -> str | None:
+    """Quarter / first half / nine months / full year. Ranges allow 52/53-week years and retail calendars
+    with 12-12-12-16-week quarters (24- and 36-week year-to-date periods)."""
     days = (d(end) - d(start)).days + 1
-    if 80 <= days <= 100:
+    if 80 <= days <= 120:
         return "Q"
-    if 170 <= days <= 192:
+    if 160 <= days <= 200:
         return "H1"
-    if 260 <= days <= 285:
+    if 240 <= days <= 290:
         return "9M"
     if 350 <= days <= 380:
         return "FY"
@@ -316,6 +317,24 @@ def fiscal_calendar(duration_maps: list[dict]) -> list[dict]:
         if years and d(start) <= d(years[-1]["end"]) - timedelta(days=10):
             continue  # skip overlapping (e.g. odd transition periods)
         years.append({"fy": fiscal_year_label(d(end)), "start": start, "end": end})
+    if not years:
+        # No annual report in the data yet (e.g. a company that listed recently): the year-to-date periods in its
+        # quarterly reports start on the first day of its fiscal year.
+        starts = Counter()
+        for mp in duration_maps:
+            for (start, end) in mp:
+                if period_class(start, end) in ("H1", "9M"):
+                    starts[start] += 1
+        for start in sorted(starts):
+            if years and d(start) <= d(years[-1]["end"]):
+                continue
+            end = d(start) + timedelta(days=364)
+            years.append({"fy": fiscal_year_label(end), "start": start, "end": end.isoformat()})
+        latest = max((e for mp in duration_maps for (_, e) in mp), default=None)
+        for y in years:
+            if latest and y["end"] > latest:
+                y["inProgress"] = True  # the year is not complete: no full-year row
+        return years
     if years:  # add the fiscal year in progress
         last = years[-1]
         start = d(last["end"]) + timedelta(days=1)
@@ -384,6 +403,8 @@ def _index(mp: dict) -> dict:
 
 
 YTD = {1: "Q", 2: "H1", 3: "9M", 4: "FY"}
+RESTATED_NOTE = ("Not shown: this quarter would have to be calculated from figures the company later re-stated "
+                 "(for example after a spin-off), so the result would not be reliable.")
 SHARE_INSTANTS = {"sharesOutstanding", "sharesIssued", "treasuryShares"}
 WHAT = {2: "first-half total − Q1", 3: "nine-month total − first-half total",
         4: "full-year total − nine-month total"}
@@ -521,6 +542,32 @@ def extract(facts: dict) -> dict:
                               f"in filing {match['p']} (XBRL tag {match['t']}). The full-year figure shown "
                               f"comes from {where}.")
                 f["qmatch"] = True
+                continue
+            # The quarters do not add up to any filed version of the year: the company re-stated part of its
+            # history (e.g. after a spin-off). A quarter this site CALCULATED from mixed versions would be
+            # wrong, so it is not shown. Quarters the company filed itself are kept, with a note.
+            calc = [i for i in range(1, 5) if qs[i]["values"][k].get("c")]
+            if calc:
+                for i in calc:
+                    qs[i]["values"].pop(k)
+                    qs[i].setdefault("dropped", {})[k] = RESTATED_NOTE
+            else:
+                f["qnote"] = (f"The four quarters as filed add up to {total:,}. The full-year figure shown differs "
+                              "because a later filing re-stated it (for example after a spin-off or an accounting change).")
+                f["qmatch"] = True
+
+    # Gross profit above revenue is impossible: either a quarter calculated from mixed versions (not shown), or
+    # the two tagged lines use different definitions (e.g. revenue tagged for one part of the business only),
+    # in which case gross profit is not shown for that period.
+    for r in quarterly + annual:
+        v = r["values"]
+        if "grossProfit" in v and "revenue" in v and v["grossProfit"]["v"] > v["revenue"]["v"]:
+            calc = [k for k in ("grossProfit", "revenue") if v[k].get("c")]
+            for k in calc or ["grossProfit"]:
+                v.pop(k)
+                r.setdefault("dropped", {})[k] = RESTATED_NOTE if calc else (
+                    "Not shown: gross profit as tagged in the filing is larger than revenue as tagged, so the two "
+                    "lines do not use the same definition for this period.")
 
     # 12-month totals from year-to-date figures (used when a quarter is missing, e.g. a flow only
     # tagged in some quarters): last full year − last year's year-to-date + this year's year-to-date,
