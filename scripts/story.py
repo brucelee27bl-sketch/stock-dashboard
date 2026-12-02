@@ -495,6 +495,65 @@ def recent(filings, today: date, quotes: dict | None = None, days: int = 90):
             "items": items, "insiderCount": insider, "days": days}
 
 
+# ---- Phase 2: insiders, large shareholders, guidance (see scripts/insiders.py) --------------------------
+def guidance_section(ins: dict | None):
+    g = (ins or {}).get("guidance")
+    if not g or not g.get("url"):
+        return None
+    src = {"accn": g["accn"], "form": "8-K (earnings release, exhibit 99.1)", "filed": g["filed"], "url": g["url"]}
+    if not g.get("text"):
+        return {"id": "guidance", "question": "What does the company expect?", "terms": ["guidance", "form_8k"],
+                "sentences": [["Its latest earnings release (filed " + g["filed"] + ") has no separate outlook section "
+                               "that could be quoted — open the release to read it."]], "quotes": [], "src": src}
+    note = None if any(ch.isdigit() for ch in g["text"]) else (
+        "The forecast figures are in a table in the release — open it to see them.")
+    return {"id": "guidance", "question": "What does the company expect?", "terms": ["guidance", "form_8k"],
+            "intro": "The company's own forecast, quoted word for word from its latest earnings press release. "
+                     "This is what the company says it expects — not a fact, and it can turn out differently.",
+            "quotes": [_q("Outlook (the company's own words)", g["text"], src)], "sentences": [], "footnote": note,
+            "forecast": True}
+
+
+def insiders_section(ins: dict | None):
+    if not ins or not (ins.get("trades") or ins.get("proposed")):
+        return None
+    t3, t12 = ins["totals"]["3"], ins["totals"]["12"]
+    s = []
+
+    def money(v):
+        return {"n": v, "k": "money", "p": None, "c": "Calculated: sum of the trades reported on Form 4"}
+    for label, t in (("last 3 months", t3), ("last 12 months", t12)):
+        b, sl = t["buys"], t["sales"]
+        parts = [f"In the {label}, insiders reported "]
+        parts += ([f"{b['count']} open-market purchase{'s' if b['count'] != 1 else ''} worth ", money(b["value"])]
+                  if b["count"] else ["no open-market purchases"])
+        parts += [" and "]
+        parts += ([f"{sl['count']} open-market sale{'s' if sl['count'] != 1 else ''} worth ", money(sl["value"]),
+                   f" (by {sl['people']} {'person' if sl['people'] == 1 else 'people'})"] if sl["count"] else ["no open-market sales"])
+        parts += ["."]
+        if sl["count"] and sl.get("plannedValue"):
+            parts += [" Of the sales, ", money(sl["plannedValue"]), " were marked on the form as made under a pre-arranged ",
+                      T("plan_10b5_1", "10b5-1 trading plan"), "."]
+        s.append(parts)
+    s.append(["Awards, option exercises and shares withheld for tax are listed below but not counted as buying or "
+              "selling, because they are not decisions to trade on the open market."])
+    return {"id": "insiders", "question": "Are insiders buying or selling?",
+            "terms": ["insider", "form_4", "plan_10b5_1", "form_144"], "sentences": s,
+            "trades": ins["trades"][:60], "proposed": ins.get("proposed", [])[:15],
+            "footnote": "Insiders are the company's directors, senior officers and owners of more than 10% of its shares. "
+                        "Each trade is from a Form 4 filed with the SEC; click a row to open it."}
+
+
+def holders_section(ins: dict | None):
+    if not ins or not (ins.get("holders") or ins.get("olderHolderFilings")):
+        return None
+    return {"id": "holders", "question": "Who owns 5% or more?", "terms": ["schedule_13g", "schedule_13d"],
+            "sentences": [["Investors who own more than 5% of the company's shares must report it to the SEC. "
+                           "These are the latest stakes as filed (passive investors file a 13G; investors who may try to "
+                           "influence the company file a 13D)."]],
+            "holders": ins.get("holders", []), "olderHolderFilings": ins.get("olderHolderFilings", [])}
+
+
 # ---- "why" sections: the company's own words and figures (see scripts/why.py) ------------------------
 def _q(heading: str, quote: str, src: dict | None) -> dict:
     return {"heading": heading, "quote": quote, "src": src}
@@ -643,7 +702,7 @@ def where(why):
 
 
 def build_story(fin: dict, kind: str, filings: list[dict], today: date, quotes: dict | None = None,
-                why: dict | None = None) -> dict:
+                why: dict | None = None, ins: dict | None = None) -> dict:
     if not fin["quarterly"]:
         return {"sections": []}
     last = fin["quarterly"][-1]
@@ -653,9 +712,9 @@ def build_story(fin: dict, kind: str, filings: list[dict], today: date, quotes: 
         wc, chart = where_cash(fin)
         if wc:
             money_sec["whereCash"] = {"sentences": wc, "chart": chart}
-    sections = [growing(fin), sells(fin, why), profitable(fin, kind, why), explain(why), money_sec,
-                owes(fin, kind, why), shares(fin, why), people(fin, why, today), where(why),
-                recent(filings, today, quotes)]
+    sections = [growing(fin), sells(fin, why), profitable(fin, kind, why), explain(why), guidance_section(ins),
+                money_sec, owes(fin, kind, why), shares(fin, why), insiders_section(ins), holders_section(ins),
+                people(fin, why, today), where(why), recent(filings, today, quotes)]
     sections = [x for x in sections if x]
     return {"latest": {"label": last["label"], "start": last["start"], "end": last["end"]},
             "bigChanges": big_changes(fin), "sections": sections}

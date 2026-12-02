@@ -229,3 +229,8 @@ span.dir.flat { color: var(--text-2); }
   .ind-wrap td { border: 0; text-align: left; padding: 3px 10px; position: static; }
   .ind-wrap td::before { content: attr(data-l); display: block; font-size: 11px; color: var(--text-2); }
 }
+
+.forecast-badge { background: var(--note-bg); color: var(--text); border: 1px dashed var(--text-3); }
+.trades-wrap { max-height: 520px; overflow-y: auto; }
+
+.trades-wrap td:nth-child(2), .trades-wrap td:nth-child(3), .trades-wrap th:nth-child(2), .trades-wrap th:nth-child(3) { text-align: left; }

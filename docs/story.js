@@ -162,6 +162,39 @@ function initSearch() {
   });
 }
 
+/* Insider trades: one row per trade, purchases ↑ / sales ↓ (direction only), pre-arranged plan sales marked. */
+function tradesHTML(sec, co) {
+  const link = (accn) => secIndex(co.cik, accn);
+  const rows = sec.trades.map((t) => {
+    const dir = t.code === "P" ? `<span class="dir up">↑ ${esc(t.label)}</span>` : t.code === "S" ? `<span class="dir down">↓ ${esc(t.label)}</span>` : esc(t.label);
+    return `<tr><td>${esc(t.date)}</td><td style="white-space:normal">${esc(t.owner)}<span class="chg">${esc(t.role)}</span></td>
+      <td style="white-space:normal">${dir}${t.planned ? ` <span class="calc" title="Marked on the Form 4 as made under a pre-arranged 10b5-1 trading plan">10b5-1 plan</span>` : ""}</td>
+      <td>${t.shares != null ? Math.round(t.shares).toLocaleString("en-US") : ""}</td><td>${t.price ? esc(fmt(t.price, "eps")) : ""}</td>
+      <td>${t.value ? `<a class="v" href="${link(t.accn)}" target="_blank" rel="noopener">${esc(fmt(t.value, "money"))}</a>` : `<a href="${link(t.accn)}" target="_blank" rel="noopener">Form 4</a>`}</td></tr>`;
+  }).join("");
+  const proposed = sec.proposed?.length ? `<h3 class="sub-q">Proposed sales (${termHTML("form_144", "Form 144")}, last 90 days)</h3>
+    <ul class="plain">${sec.proposed.map((p) => `<li>${esc(p.filed)} — <b>${esc(p.person || "")}</b>${p.relationship ? ` (${esc(p.relationship)})` : ""}:
+      plans to sell ${p.shares != null ? Math.round(p.shares).toLocaleString("en-US") : "?"} shares${p.value ? ` worth about ${esc(fmt(p.value, "money"))}` : ""}${p.saleDate ? ` around ${esc(p.saleDate)}` : ""}
+      — <a href="${link(p.accn)}" target="_blank" rel="noopener">open the notice</a></li>`).join("")}</ul>
+    <p class="small muted">A Form 144 is a notice of a planned sale; the sale itself is reported later on a Form 4 (above) if it happens.</p>` : "";
+  return `<h3 class="sub-q">Trades in the last 12 months (newest first${sec.trades.length >= 60 ? ", latest 60 shown" : ""})</h3>
+    <div class="table-wrap trades-wrap"><table><thead><tr><th>Date</th><th>Who</th><th>What</th><th>Shares</th><th>Price</th><th>Value</th></tr></thead>
+    <tbody>${rows || `<tr><td colspan="6" class="nr">No trades reported in the last 12 months.</td></tr>`}</tbody></table></div>${proposed}`;
+}
+
+/* Large shareholders (Schedules 13D / 13G), latest stake per holder as filed. */
+function holdersHTML(sec, co) {
+  const rows = (sec.holders || []).map((h) => `<tr><td style="white-space:normal">${esc(h.holder)}</td>
+    <td>${h.percent != null ? `<a class="v" href="${secIndex(co.cik, h.accn)}" target="_blank" rel="noopener">${h.percent.toFixed(2)}%</a>` : "—"}
+      ${h.belowFive ? `<span class="chg">now below 5%</span>` : ""}</td>
+    <td>${h.shares ? Math.round(h.shares).toLocaleString("en-US") : ""}</td>
+    <td>${esc(h.eventDate || "")}<span class="chg">filed ${esc(h.filed)}</span></td>
+    <td>${h.active ? termHTML("schedule_13d", "13D (may seek influence)") : termHTML("schedule_13g", "13G (passive)")}</td></tr>`).join("");
+  const older = (sec.olderHolderFilings || []).length ? `<p class="small muted">Older 5%+ ownership reports (before the SEC's structured format):
+    ${sec.olderHolderFilings.map((f) => `<a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.form)} ${esc(f.filed)}</a>`).join(" · ")}</p>` : "";
+  return (rows ? `<div class="table-wrap cmp-wrap"><table><thead><tr><th>Holder</th><th>Stake</th><th>Shares</th><th>As of</th><th>Type</th></tr></thead><tbody>${rows}</tbody></table></div>` : "") + older;
+}
+
 /* ================= HOME PAGE ================= */
 async function initHome() {
   const w = await siteInfo();
@@ -243,6 +276,7 @@ const ACCENTS = {
   growing: ["--s1", "📈"], sells: ["--s5", "🛒"], profitable: ["--s7", "💰"], explain: ["--s7", "🔍"],
   cash: ["--s1", "💵"], lending: ["--s1", "🏦"], owes: ["--s4", "⚖"], shares: ["--s5", "🧩"],
   people: ["--s4", "👥"], where: ["--s7", "📍"], recent: ["--muted-acc", "🗞"],
+  guidance: ["--s7", "🧭"], insiders: ["--s5", "👤"], holders: ["--s4", "🏛"],
 };
 /* Second line in a two-line chart: validated pairs only (blue+pink, amber+blue, …). */
 const SECOND = { "--s1": "--s5", "--s4": "--s1", "--s5": "--s1", "--s7": "--s4" };
@@ -507,7 +541,10 @@ async function initStory() {
       const sents = (sec.sentences || []).map((s, j) => `<p>${partsHTML(s, co.cik, j === 0)}</p>`);  // ⚡ on the headline sentence only
       if (sec.notes?.length) sents.splice(1, 0, `<div class="note-box"><b>Note — items outside the main business this quarter:</b>${sec.notes.map((s) => `<p>${partsHTML(s, co.cik, false)}</p>`).join("")}</div>`);
       body = (sec.intro ? `<p>${esc(sec.intro)}</p>` : "") + sents.join("");
+      if (sec.forecast && sec.quotes?.length) body += `<p><span class="big forecast-badge">Company forecast — not a fact</span></p>`;
       if (sec.quotes?.length) body += sec.quotes.map(quoteHTML).join("");
+      if (sec.trades) body += tradesHTML(sec, co);
+      if (sec.holders || sec.olderHolderFilings) body += holdersHTML(sec, co);
       if (sec.changes) body += changesHTML(sec.changes);
       if (!sents.length && !sec.quotes?.length) body += `<p class="nr">Not reported in the filing data.</p>`;
       if (sec.footnote) body += `<p class="small muted">${esc(sec.footnote)}</p>`;

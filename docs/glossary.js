@@ -61,6 +61,13 @@ const GLOSSARY = {
   industry_median: { t: "Industry median", d: "The middle value when all companies in the industry are lined up from lowest to highest: half are above it and half below. It is less affected by a few very large or very small companies than an average.", s: "site" },
   middle_half: { t: "Middle half of companies", d: "The range between the 25th and 75th percentile: the middle 50% of companies in the industry fall inside it. A company outside this range is unusual for its industry (higher or lower) — which is a fact, not a judgement.", s: "site" },
   sic: { t: "SEC industry code (SIC)", d: "A 4-digit Standard Industrial Classification code the SEC gives each company to describe its main business. The codes are broad and some are out of date, so companies in one code can be quite different.", s: "own" },
+  guidance: { t: "Guidance (company outlook)", d: "What a company says it expects for coming periods — for example next quarter's revenue range. It is the company's own forecast, not a fact, and actual results can be different.", s: "own" },
+  insider: { t: "Insider", d: "A company's directors, senior officers, and anyone owning more than 10% of its shares. They must report their trades in the company's shares to the SEC within two business days.", s: "own" },
+  form_4: { t: "Form 4", d: "The SEC form an insider files to report buying, selling or receiving the company's shares (within two business days of the trade).", s: "own" },
+  plan_10b5_1: { t: "10b5-1 trading plan", d: "A plan an insider sets up in advance that schedules future sales or purchases (for example a fixed number of shares each month). Trades under such a plan were decided beforehand, at a time when the insider was allowed to trade. Since 2023 the Form 4 has a box to mark them.", s: "own" },
+  form_144: { t: "Form 144 (proposed sale)", d: "A notice an insider files before selling restricted or control shares, saying how many they plan to sell. The sale may or may not happen.", s: "own" },
+  schedule_13g: { t: "Schedule 13G", d: "A report filed by an investor who owns more than 5% of a company's shares and does NOT intend to influence how it is run (a passive investor, such as an index fund).", s: "own" },
+  schedule_13d: { t: "Schedule 13D", d: "A report filed by an investor who owns more than 5% of a company's shares and may try to influence how it is run (for example by seeking board seats).", s: "own" },
   form_8k: { t: "8-K (event report)", d: "A report companies must file within a few days of important events — for example earnings results, big agreements, acquisitions, or changes of directors or officers.", s: "own" },
 };
 

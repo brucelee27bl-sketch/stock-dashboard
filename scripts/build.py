@@ -21,6 +21,7 @@ from scripts.metrics import annual_summary, enrich, summary
 from scripts.filing_text import quotes_for
 from scripts.story import build_story
 from scripts.why import collect as collect_why
+from scripts.insiders import collect as collect_insiders
 from scripts.sec import ROOT
 from scripts.validate import check_company
 
@@ -129,7 +130,12 @@ def build_company(ticker, meta, today, now, offline, new_since):
     quotes = {f["accn"]: q for f in filings if f["filed"] >= cutoff and (q := quotes_for(f, fetch))}
     cs = fin.get("coverShares") or []
     why = collect_why(cik, subs, fin, today, fetch, cs[-1]["v"] if cs else None, kind)
-    story = build_story(fin, kind, filings, today, quotes, why)
+    try:
+        ins = collect_insiders(ticker, cik, subs, today, fetch, subs.get("name") or meta[ticker]["title"])
+    except Exception as e:  # insider data is extra: a problem here must not block the company's page
+        print(f"!! {ticker}: insider/holder data skipped ({type(e).__name__}: {e})")
+        ins = None
+    story = build_story(fin, kind, filings, today, quotes, why, ins)
 
     doc = {
         "ticker": ticker, "name": subs.get("name") or meta[ticker]["title"], "cik": cik,
