@@ -274,12 +274,17 @@ def cash(fin):
     qs = fin["quarterly"]
     last = qs[-1]
     t = last.get("ttm", {})
+    ty = (_year_ago(qs, last) or {}).get("ttm", {})
     s = []
     if t.get("ocf") and t.get("capex") and t.get("fcf"):
         s.append(flat("Over the last 12 months the business brought in ", N(t["ocf"]), " of cash from its "
                       "day-to-day operations (", T("ocf", "operating cash flow"), ") and spent ", N(t["capex"]),
                       " on buildings, equipment and similar long-term assets (", T("capex", "capital expenditures"),
                       "). What was left is ", T("fcf", "free cash flow"), ": ", N(t["fcf"]), "."))
+        if ty.get("fcf"):
+            ch = change(t["fcf"], ty["fcf"], base_words="in the 12 months before")
+            s.append(_ok(flat("In the 12 months before, free cash flow was ", N(ty["fcf"]), ".") if ch[0] == "compared with "
+                         else flat("Free cash flow was ", ch, ".")))
         if t.get("netIncome"):
             s.append(flat("For comparison, net income over the same 12 months was ", N(t["netIncome"]),
                           ". Cash and profit can differ because of timing and items that are not paid in cash."))
@@ -610,7 +615,7 @@ def sells(fin, why):
             "terms": ["revenue", "segment"],
             "intro": (f"Revenue in {seg['period']} by {'business segment' if seg['axis'] == 'segment' else 'product or service'}, "
                       "as reported in the company's quarterly filing:"),
-            "sentences": [x for x in s if x], "footnote": note, "src": seg["source"],
+            "sentences": [x for x in s if x], "footnote": note, "src": seg["source"], "period": seg["period"],
             "chart": {"title": f"Revenue by {'segment' if seg['axis'] == 'segment' else 'product or service'}, "
                                f"{seg['period']}", "type": "bar", "kind": "money",
                       "points": [{"x": x["label"], "y": x["v"], "p": acc, "calc": False, "end": ""} for x in seg["lines"]]}}
@@ -747,8 +752,132 @@ def build_story(fin: dict, kind: str, filings: list[dict], today: date, quotes: 
                 money_sec, owes(fin, kind, why), shares(fin, why), val, insiders_section(ins), holders_section(ins),
                 people(fin, why, today), where(why), recent(filings, today, quotes)]
     sections = [x for x in sections if x]
+    for sec in sections:
+        try:
+            g = glance_line(sec, fin, ins)
+        except Exception:  # an optional line: never stop the build
+            g = None
+        sec["glance"] = _ok(g)
     return {"latest": {"label": last["label"], "start": last["start"], "end": last["end"]},
             "bigChanges": big_changes(fin), "sections": sections}
+
+
+# ---- "At a glance": one short fact line per section, shown at the top of the page --------------------------
+def _vs(cur, prior):
+    """'↑ 12.3% vs a year earlier' when a % change is meaningful, else '(a year earlier $X)'."""
+    if not cur or not prior:
+        return []
+    a, b = cur["v"], prior["v"]
+    if b > 0 and a >= 0 and abs(a / b - 1) <= 5:
+        return [", unchanged vs a year earlier"] if a == b else [", ", D("up" if a > b else "down", abs(a / b - 1)), " vs a year earlier"]
+    return [" (a year earlier ", N(prior), ")"]
+
+
+def _signed(f):
+    """'$2.4B' or 'a loss of $1.1B'."""
+    return [N(f)] if f["v"] >= 0 else ["a loss of ", NA(f)]
+
+
+def glance_line(sec: dict, fin: dict, ins: dict | None) -> list | None:
+    """Short facts only, from the same figures as the section itself (linked, Calculated labels kept)."""
+    qs = fin["quarterly"]
+    last = qs[-1]
+    ya = _year_ago(qs, last) or {}
+    v, vy, t, ty = last["values"], ya.get("values", {}), last.get("ttm", {}), ya.get("ttm", {})
+    sid = sec["id"]
+    if sid == "growing" and v.get("revenue"):
+        return flat(f"Revenue in {last['label']}: ", N(v["revenue"]), _vs(v["revenue"], vy.get("revenue")))
+    if sid == "sells":
+        best = max(sec["chart"]["points"], key=lambda p: p["y"])
+        line = next((x for x in sec["sentences"] if x and isinstance(x[0], str) and x[0] == f"{best['x']}: "), None)
+        if not line or len(line) < 4 or not isinstance(line[1], dict) or not isinstance(line[3], dict):
+            return None
+        return [f"Biggest revenue line in {sec.get('period') or 'the latest quarter'}: {best['x']}, ", line[1], " (",
+                line[3], " of the total shown)"]
+    if sid == "profitable" and v.get("netIncome"):
+        return flat(f"Net income in {last['label']}: ", _signed(v["netIncome"]),
+                    opt(vy.get("netIncome"), " (a year earlier ", _signed(vy["netIncome"]) if vy.get("netIncome") else None, ")"))
+    if sid == "explain":
+        n = len(sec.get("quotes") or [])
+        return [f"{n} explanation{'s' if n != 1 else ''} in the company's own words, from its latest report"]
+    if sid == "guidance":
+        return ([f"The company's own forecast, quoted from its earnings release filed {sec['quotes'][0]['src']['filed']}"]
+                if sec.get("quotes") else ["Its latest earnings release has no separate outlook section to quote"])
+    if sid == "cash":
+        if t.get("fcf"):
+            return flat("Free cash flow over the last 12 months: ", N(t["fcf"]), _vs(t["fcf"], ty.get("fcf")))
+        a = fin["annual"][-1] if fin["annual"] else None
+        if a and a["values"].get("fcf"):
+            return flat(f"Free cash flow in FY{a['fy']}: ", N(a["values"]["fcf"]))
+        return None
+    if sid == "lending" and v.get("deposits"):
+        return flat(f"Customer deposits at the end of {last['label']}: ", N(v["deposits"]), _vs(v["deposits"], vy.get("deposits")))
+    if sid == "owes" and v.get("cash"):
+        has_debt_line = any(r["values"].get("totalDebt") for r in fin["annual"] + qs)
+        return flat(f"At the end of {last['label']}: cash ", N(v["cash"]),
+                    opt(v.get("totalDebt"), ", total debt ", N(v.get("totalDebt"))),
+                    [] if v.get("totalDebt") else [", total debt not reported" if has_debt_line else ", no debt shown"])
+    if sid == "shares":
+        cs = fin.get("coverShares") or []
+        if not cs:
+            return None
+        now = cs[-1]
+        pn, rn = _shares_part(now)
+        out = ["", pn, f" shares on {now['date']}"]
+        target = date.fromisoformat(now["date"]) - timedelta(days=365)
+        older = [c for c in cs if date.fromisoformat(c["date"]) <= target + timedelta(days=45)]
+        if older:
+            ch = (now["v"] - older[-1]["v"]) / older[-1]["v"]
+            approx = rn or _shares_part(older[-1])[1]
+            out += [", unchanged from a year earlier"] if round(ch * 1000) == 0 else \
+                [", ", D("up" if ch > 0 else "down", abs(ch)), " from about a year earlier"
+                 + (" (approximate: the filing rounds the count to millions)" if approx else "")]
+        return out
+    if sid == "valuation":
+        h = (sec.get("floatHistory") or [None])[-1]
+        if not h:
+            return ["Today's market value: see the section (needs your own price key)"]
+        return [T("public_float", "Public float"), f" on {h['date']} (from the 10-K cover): ",
+                {"n": h["v"], "k": "money", "p": h["p"], "c": False},
+                ". Today's market value: see the section (needs your own price key)"]
+    if sid == "insiders" and ins:
+        tt = ins["totals"]["3"]
+        b, sl = tt["buys"], tt["sales"]
+        calc = "Calculated: sum of the trades reported on Form 4"
+        out = [f"Last 3 months: {b['count']} open-market purchase{'s' if b['count'] != 1 else ''}"]
+        if b["count"]:
+            out += [" (", {"n": b["value"], "k": "money", "p": None, "c": calc}, ")"]
+        out += [f", {sl['count']} open-market sale{'s' if sl['count'] != 1 else ''}"]
+        if sl["count"]:
+            out += [" (", {"n": sl["value"], "k": "money", "p": None, "c": calc}, ")"]
+        return out
+    if sid == "holders":
+        hs = [h for h in sec.get("holders") or [] if not h.get("belowFive")]
+        return ([f"{len(hs)} holder{'s' if len(hs) != 1 else ''} reported 5% or more in their latest filing"] if hs
+                else ["No holder reports 5% or more in its latest filing"])
+    if sid == "people":
+        first = (sec.get("sentences") or [None])[0]
+        if first and first[0] == "Employees: " and len(first) >= 3 and isinstance(first[1], dict):
+            d = next((p for p in first if (isinstance(p, dict) and "dir" in p) or p == "unchanged"), None)
+            pct = next((p for p in first if isinstance(p, dict) and p.get("hide")), None)
+            return first[:3] + ([", ", d] + ([pct] if pct else []) + [" vs a year earlier"] if d else [])
+        if t.get("restructuring") and t["restructuring"]["v"] > 0:
+            return flat("Restructuring charges over the last 12 months: ", N(t["restructuring"]))
+        n = len(sec.get("quotes") or [])
+        return [f"{n} restructuring statement{'s' if n != 1 else ''} quoted from its filings"] if n else None
+    if sid == "where":
+        ch = sec.get("changes")
+        if ch and (ch["added"] or ch["removed"]):
+            return [f"Offices and facilities from its latest 10-K: {len(ch['added'])} added and {len(ch['removed'])} "
+                    "removed compared with the year before"]
+        return ["Offices and facilities, quoted from its latest 10-K"]
+    if sid == "recent":
+        n = len(sec["items"])
+        if not n:
+            return [f"No company reports filed in the last {sec['days']} days"]
+        return [f"{n} company report{'s' if n != 1 else ''} filed in the last {sec['days']} days; latest on "
+                f"{sec['items'][0]['date']}: {sec['items'][0]['title']}"]
+    return None
 
 
 def big_changes(fin: dict) -> list[dict]:

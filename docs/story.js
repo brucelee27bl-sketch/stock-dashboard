@@ -373,6 +373,7 @@ function autoRefresh(path, updated) {
         bar.innerHTML = `New data is available. <button class="btn">Show it</button>`;
         bar.querySelector("button").onclick = () => { sessionStorage.setItem("keepScroll", String(window.scrollY)); location.reload(); };
         document.body.appendChild(bar);
+        window.dispatchEvent(new Event("scroll"));  // lift the ↑ button above the bar
       }
     }
   }, 5 * 60 * 1000);
@@ -457,6 +458,7 @@ function cardHTML(co) {
 /* Orange and teal are reserved for direction (↓ / ↑), and green is avoided (it reads as "good"),
    so sections and charts use blue, pink, violet and amber only. */
 const ACCENTS = {
+  about: ["--muted-acc", "🏢"], industry: ["--s4", "🏭"], compare: ["--s7", "⚖️"], "all-numbers": ["--muted-acc", "🔢"],
   growing: ["--s1", "📈"], sells: ["--s5", "🛒"], profitable: ["--s7", "💰"], explain: ["--s7", "🔍"],
   cash: ["--s1", "💵"], lending: ["--s1", "🏦"], owes: ["--s4", "⚖"], shares: ["--s5", "🧩"],
   people: ["--s4", "👥"], where: ["--s7", "📍"], recent: ["--muted-acc", "🗞"],
@@ -464,6 +466,66 @@ const ACCENTS = {
 };
 /* Second line in a two-line chart: validated pairs only (blue+pink, amber+blue, …). */
 const SECOND = { "--s1": "--s5", "--s4": "--s1", "--s5": "--s1", "--s7": "--s4" };
+
+/* "At a glance": one short fact line per section, each linking to it (lines are built by scripts/story.py). */
+function glanceHTML(st, co) {
+  if (!st.sections?.length) return "";
+  const row = (id, q, line) => `<li><a class="g-q" href="#${id}"><span aria-hidden="true">${(ACCENTS[id] || [, "•"])[1]}</span> ${esc(q)}</a>
+    <span class="g-fact">${line}</span><a class="g-go" href="#${id}" tabindex="-1" aria-hidden="true">Go ↓</a></li>`;
+  const rows = [row("about", "What does it do?", co.about?.text
+    ? `<span class="muted">The company's own description, quoted from its 10-K</span>` : `<span class="nr">Not available</span>`)];
+  rows.push(...st.sections.map((s) => row(s.id, s.question,
+    s.glance ? partsHTML(s.glance, co.cik, false) : `<span class="muted">See the section</span>`)));
+  rows.push(row("industry", "How does it compare with its industry?", `<span class="muted">Key ratios next to the industry median</span>`));
+  rows.push(row("compare", "Compare with another company", `<span class="muted">Pick a company to compare over the same years</span>`));
+  rows.push(row("all-numbers", "Show all the numbers", `<span class="muted">Full tables, long-term charts and every recent filing</span>`));
+  return `<section class="card glance" id="glance"><h2>At a glance</h2>
+    <p class="small muted">${st.latest ? `Latest results: <b>${esc(st.latest.label)}</b> (to ${esc(st.latest.end)}). ` : ""}One line per section — click a line to go there; "↑ Top" brings you back. Every number links to its filing.</p>
+    <ul class="glance-list">${rows.join("")}</ul></section>`;
+}
+
+/* Jump links: smooth scroll, open folded sections, briefly highlight where you landed; a floating ↑ button. */
+const scrollMode = () => (matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
+function goTo(target, how) {
+  if (target.tagName === "DETAILS") target.open = true;
+  target.scrollIntoView({ behavior: how, block: "start" });
+  if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");  // keyboard / screen reader continue from here
+  target.focus({ preventScroll: true });
+  if (target.id !== "glance") {
+    target.classList.remove("flash");
+    void target.offsetWidth;  // restart the highlight
+    target.classList.add("flash");
+  }
+}
+document.addEventListener("click", (e) => {
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;  // new tab etc.
+  const a = e.target.closest('a[href^="#"]');
+  if (!a || a.getAttribute("href").length < 2) return;
+  const href = a.getAttribute("href");
+  const target = document.getElementById(href.slice(1));
+  if (!target && href !== "#glance") return;
+  e.preventDefault();
+  if (!target) { window.scrollTo({ top: 0, behavior: scrollMode() }); return; }  // no "At a glance" box: page top
+  goTo(target, scrollMode());
+  history.replaceState(null, "", href);
+});
+function topButton() {
+  if (document.getElementById("top-btn")) return;
+  const b = document.createElement("a");
+  b.id = "top-btn";
+  b.href = "#glance";
+  b.className = "top-btn";
+  b.title = "Back to the top (At a glance)";
+  b.setAttribute("aria-label", "Back to the top");
+  b.textContent = "↑";
+  document.body.appendChild(b);
+  const show = () => {
+    b.classList.toggle("show", window.scrollY > 800);
+    b.classList.toggle("lifted", !!document.getElementById("new-data-bar"));
+  };
+  window.addEventListener("scroll", show, { passive: true });
+  show();
+}
 
 /* "Big changes vs a year earlier" strip at the top of a company page. */
 function bigStripHTML(bigs, cik) {
@@ -691,7 +753,8 @@ async function initStory() {
       · <button class="btn btn-info" id="fbtn" title="Automated suggestions — hidden by default">ⓘ Findings (suggestions)</button>
       ${onSite(co.ticker) ? starHTML(co.ticker) : ""}</p>
     ${(SITE?.companies || []).find((c) => c.ticker === co.ticker)?.stale ? `<div class="note">This company's data was not updated in the latest run because it failed a safety check; the information below is from the previous update (${esc(co.updated)}).</div>` : ""}
-    <section class="card story"><h2>What does it do?</h2>${about}</section>
+    ${glanceHTML(st, co)}
+    <section class="card story" id="about"><div class="q-head"><h2>What does it do?</h2><span class="q-tools"><a class="to-top" href="#glance">↑ Top</a></span></div>${about}</section>
     ${st.latest ? `<p class="latest-line">The answers below use the latest results: <b>${esc(st.latest.label)}</b>
       (${esc(st.latest.start)} to ${esc(st.latest.end)})${latestFiling ? `, from the company's ${termHTML(latestFiling.form === "10-K" ? "form_10k" : "form_10q", latestFiling.form)} filed ${esc(latestFiling.filed)}
       (<a href="${esc(latestFiling.url)}" target="_blank" rel="noopener">open it</a>)` : ""}.
@@ -707,6 +770,7 @@ async function initStory() {
     <details class="card" id="all-numbers"><summary><b>Show all the numbers</b> <span class="muted small">— full tables by quarter and year, long-term charts, and every recent filing</span></summary>
       <div id="details-root"><p class="muted">Loading…</p></div></details>`;
   $("#fbtn").onclick = () => openFindings(co.ticker, co.name);
+  if (document.getElementById("glance")) topButton();
 
   const host = $("#sections");
   const charts = [];
@@ -740,7 +804,8 @@ async function initStory() {
       }
     }
     el.innerHTML = `<div class="q-head"><h2><span class="q-ico" aria-hidden="true">${(ACCENTS[sec.id] || [, "•"])[1]}</span>${esc(sec.question)}</h2>
-      ${sec.terms?.length ? `<button class="btn btn-info" data-words="${i}">ⓘ What do these words mean?</button>` : ""}</div>${body}`;
+      <span class="q-tools">${sec.terms?.length ? `<button class="btn btn-info" data-words="${i}">ⓘ What do these words mean?</button>` : ""}
+      <a class="to-top" href="#glance">↑ Top</a></span></div>${body}`;
     host.appendChild(el);
     if (sec.chart) charts.push([i, sec.chart, sec.id]);
     if (sec.whereCash) charts.push([`${i}b`, sec.whereCash.chart, sec.id]);
@@ -766,6 +831,8 @@ async function initStory() {
     drawChart($(`#ch-${i}`), series, { type: c.type, kind: c.kind, time: !!c.time, height: 240 });
   });
   drawAll();
+  // opened with a section link (e.g. company.html?t=XYZ#cash): go there once the page is built
+  if (location.hash.length > 1) { const t = document.getElementById(location.hash.slice(1)); if (t) setTimeout(() => goTo(t, "auto"), 50); }
   window.addEventListener("resize", debounce(drawAll, 200));
 
   const vsec = st.sections.find((s) => s.id === "valuation");
