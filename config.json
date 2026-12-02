@@ -1,5 +1,11 @@
 {
   "repo": "brucelee27bl-sketch/stock-dashboard",
-  "tickers": ["AMD", "SOFI", "HNST", "CRM"],
+  "tickers": [
+    "AMD",
+    "SOFI",
+    "HNST",
+    "CRM",
+    "IBM"
+  ],
   "favourites": []
 }
