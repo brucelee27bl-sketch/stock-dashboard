@@ -3,9 +3,14 @@
    Loaded after app.js (helpers) and glossary.js (ⓘ pop-ups). */
 
 /* How a number is shown: shares in full; "about 823 million" when the filing rounds to millions. */
+/* "$X for every $1": one decimal below $10, whole dollars from $10 (the sentence says "about") */
+function perDollar(v) {
+  return "$" + (Math.abs(v) >= 10 ? Math.round(v).toLocaleString("en-US") : v.toFixed(1));
+}
 function numText(p) {
   if (p.k === "sharesM") return `about ${Math.round(p.n / 1e6).toLocaleString("en-US")} million`;
   if (p.k === "shares") return Math.round(p.n).toLocaleString("en-US");
+  if (p.k === "per") return perDollar(p.n);
   return fmt(p.n, ["pct", "x", "eps"].includes(p.k) ? p.k : "money");
 }
 
@@ -216,7 +221,7 @@ function floatHTML(sec, co) {
   const notes = [...(sec.floatNotes || []), ...h.filter((r) => r.dateNote).map((r) => r.dateNote)];
   return (rows ? `<h3 class="sub-q">Each year, from the company's 10-K cover (public — the same for everyone)</h3>
     <div class="table-wrap stack"><table>${head}<tbody>${rows}</tbody></table></div>${older}
-    <p class="small muted">The 12-month figures are the sum of the four quarters to that date (Calculated). Because the public float leaves out insiders' shares, these multiples are lower than the usual P/E and P/S.${sec.bank ? " Free cash flow measures are not shown for banks and lenders: their cash flow mostly reflects lending activity (loans made and repaid), not the business's spare cash." : ""}</p>`
+    <p class="small muted">The 12-month figures are the sum of the four quarters to that date (Calculated). Because the public float leaves out insiders' and other affiliates' shares, these multiples are usually lower than the usual P/E and P/S.${sec.bank ? " Free cash flow measures are not shown for banks and lenders: their cash flow mostly reflects lending activity (loans made and repaid), not the business's spare cash." : ""}</p>`
     : `<p class="nr">The company's 10-K cover figures are not available in the SEC data.</p>`) +
     (notes.length ? `<p class="small muted">${notes.map(esc).join(" ")}</p>` : "");
 }
@@ -279,7 +284,7 @@ function initLive(sec, co, root) {
     const ni = inp.netIncome?.v, rev = inp.revenue?.v, fcf = inp.fcf?.v;
     const line = (label, term, val, plain, how) => `<tr><td data-l="Measure">${termHTML(term, label)}</td><td data-l="Value"><b>${val}</b></td>
       <td data-l="In plain words" style="white-space:normal;text-align:left">${plain}<span class="chg">How: ${how}</span></td></tr>`;
-    const per = (x) => esc(fmt(x, "eps"));
+    const per = (x) => esc(perDollar(x));
     const pe = ni > 0 ? mcap / ni : null, ps = rev > 0 ? mcap / rev : null, fy = fcf != null ? fcf / mcap : null;
     const qtr = esc(inp.quarter);
     const open = marketOpen();
@@ -289,17 +294,19 @@ function initLive(sec, co, root) {
       <p class="small third-party">Third-party price (Finnhub) — not from the company or the SEC. Shown only in this browser.</p>
       <div class="table-wrap stack"><table><tbody>
       ${line("Market value", "market_cap", esc(fmt(mcap, "money")) + " " + C("price × shares"),
-        `Buying every share at today's price would cost about ${esc(fmt(mcap, "money"))}.`, `price × ${Math.round(inp.shares).toLocaleString("en-US")} shares outstanding on ${esc(inp.sharesDate)} (<a href="${secIndex(co.cik, inp.sharesAccn)}" target="_blank" rel="noopener">filing cover</a>)`)}
-      ${line("P/E", "pe_ratio", ni == null ? "Not reported" : ni > 0 ? esc(fmt(pe, "x")) + " " + C("market value ÷ net income") : "Not meaningful (loss)",
+        `All its shares together are worth about ${esc(fmt(mcap, "money"))} at today's price.`, `price × ${Math.round(inp.shares).toLocaleString("en-US")} shares outstanding on ${esc(inp.sharesDate)} (<a href="${secIndex(co.cik, inp.sharesAccn)}" target="_blank" rel="noopener">filing cover</a>)`)}
+      ${line("P/E", "pe_ratio", ni == null ? "Not reported" : ni > 0 ? esc(fmt(pe, "x")) + " " + C("market value ÷ net income") : ni < 0 ? "Not meaningful (loss)" : "Not meaningful (no profit)",
         ni == null ? "Net income is not reported in the filing data, so there is no P/E."
-          : ni > 0 ? `Buyers are paying about ${per(pe)} for every $1 of profit the company made in the 12 months to ${qtr}.`
-          : `The company lost money in the 12 months to ${qtr}, so there is no profit to compare the price with.`, `market value ÷ net income of the 12 months to ${esc(inp.quarter)} (${ni != null ? esc(fmt(ni, "money")) : "Not reported"})`)}
-      ${line("P/S", "ps_ratio", rev > 0 ? esc(fmt(ps, "x")) + " " + C("market value ÷ revenue") : "Not reported",
-        rev > 0 ? `Buyers are paying about ${per(ps)} for every $1 of sales in the 12 months to ${qtr}.` : "Revenue is not reported in the filing data.", `market value ÷ revenue of the 12 months to ${esc(inp.quarter)} (${rev != null ? esc(fmt(rev, "money")) : "Not reported"})`)}
+          : ni > 0 ? `At today's price, the company is valued at about ${per(pe)} for every $1 of profit it made in the 12 months to ${qtr}.`
+          : ni < 0 ? `The company lost money in the 12 months to ${qtr}, so there is no profit to compare the price with.`
+          : `The company made no profit in the 12 months to ${qtr}, so there is no P/E.`, `market value ÷ net income of the 12 months to ${esc(inp.quarter)} (${ni != null ? esc(fmt(ni, "money")) : "Not reported"})`)}
+      ${line("P/S", "ps_ratio", rev > 0 ? esc(fmt(ps, "x")) + " " + C("market value ÷ revenue") : rev == null ? "Not reported" : "Not meaningful (no revenue)",
+        rev > 0 ? `At today's price, the company is valued at about ${per(ps)} for every $1 of sales in the 12 months to ${qtr}.`
+          : rev == null ? "Revenue is not reported in the filing data." : `The company reported no revenue in the 12 months to ${qtr}.`, `market value ÷ revenue of the 12 months to ${esc(inp.quarter)} (${rev != null ? esc(fmt(rev, "money")) : "Not reported"})`)}
       ${sec.bank ? "" : line("FCF yield", "fcf_yield", fcf != null ? esc(fmt(fy, "pct")) + " " + C("free cash flow ÷ market value") : "Not reported",
         fcf == null ? "Free cash flow is not reported in the filing data."
-          : fcf >= 0 ? `For every $100 the company is valued at, its business produced about ${per(fy * 100)} of spare cash in the 12 months to ${qtr}.`
-          : `In the 12 months to ${qtr} the business spent more cash than it brought in (free cash flow ${esc(fmt(fcf, "money"))}), so there was no spare cash.`, `free cash flow of the 12 months to ${esc(inp.quarter)} ÷ market value`)}
+          : fcf >= 0 ? `For every $100 the company is valued at, its business produced about ${esc(fmt(fy * 100, "eps"))} of spare cash in the 12 months to ${qtr}.`
+          : `In the 12 months to ${qtr}, the cash from the business did not cover its spending on equipment and property (free cash flow ${esc(fmt(fcf, "money"))}), so there was no spare cash.`, `free cash flow of the 12 months to ${esc(inp.quarter)} ÷ market value`)}
       </tbody></table></div>
       <p class="small muted">Facts only — these numbers do not say whether the share is cheap or expensive.
         <button class="btn" id="live-rm">Remove key from this browser</button></p></div>`;
@@ -327,7 +334,7 @@ function valuationHelp() {
       <li><b>Market value</b> — share price × number of shares: what it would cost to buy the whole company at today's price.</li>
       <li><b>P/E</b> — how many dollars buyers pay for each $1 of the company's yearly profit (last 12 months).</li>
       <li><b>P/S</b> — how many dollars buyers pay for each $1 of the company's yearly sales. Useful when there is no profit.</li>
-      <li><b>FCF yield</b> — the spare cash the business produced in a year, as a share of its market value.</li>
+      <li><b>FCF yield</b> — the spare cash the business produced in a year, as a share of its market value. Not shown for banks and lenders, whose cash flow mostly reflects lending.</li>
     </ul>
     <h3>Why one number alone does not mean "cheap" or "expensive"</h3>
     <ul>
@@ -337,8 +344,8 @@ function valuationHelp() {
       <li><b>Small or negative profit:</b> when profit is very small the P/E becomes very large; when there is a loss there is no P/E at all.</li>
       <li><b>Timing:</b> the price changes every minute, but the profit, sales and cash figures only change when a new quarterly report is filed.</li>
     </ul>
-    <h3>Why the yearly figures (from the 10-K cover) are lower</h3>
-    <p>The yearly figures use the <b>public float</b>: the value of the shares held by the public on one day in the middle of the company's year. Shares held by insiders and other affiliates are left out, so it is lower than the full market value and the multiples are lower than today's P/E and P/S. Compare the yearly figures with each other, not with today's.</p>
+    <h3>Why the yearly figures (from the 10-K cover) differ from today's</h3>
+    <p>The yearly figures use the <b>public float</b>: the value of the shares held by the public on one day in the middle of the company's year. Shares held by insiders and other affiliates (such as large owners) are left out, and the price is from that day, not today. So the yearly multiples are usually lower than today's P/E and P/S — but after a big price fall they can be higher. Compare the yearly figures with each other, not with today's.</p>
     <p class="small">Sources for the general points: <a href="https://www.investor.gov/introduction-investing/investing-basics/glossary/market-capitalization" target="_blank" rel="noopener">Investor.gov: Market Capitalization</a> ·
       <a href="https://www.sec.gov/about/reports-publications/beginners-guide-financial-statements" target="_blank" rel="noopener">SEC: Beginners' Guide to Financial Statements</a> ·
       <a href="https://www.sec.gov/files/form10-k.pdf" target="_blank" rel="noopener">SEC: Form 10-K (cover page: public float)</a></p>

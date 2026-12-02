@@ -110,7 +110,8 @@ def float_history(facts: dict, fin: dict, subs: dict) -> tuple[list[dict], list[
         rev, ni, fcf = h["revenue"], h["netIncome"], h["fcf"]
         h["ps"] = h["v"] / rev["v"] if rev and rev["v"] > 0 else None
         h["pe"] = h["v"] / ni["v"] if ni and ni["v"] > 0 else None
-        h["loss"] = bool(ni and ni["v"] <= 0)
+        h["loss"] = bool(ni and ni["v"] < 0)
+        h["noProfit"] = bool(ni and ni["v"] == 0)
         h["fcfYield"] = fcf["v"] / h["v"] if fcf else None
     return keep, notes
 
@@ -144,18 +145,25 @@ def section(facts: dict, fin: dict, subs: dict, kind: str) -> dict:
     if hist:
         h = hist[-1]
         num = lambda v, k="money", c=None, p=None: {"n": v, "k": k, "p": p, "c": c}
-        s.append([f"On {h['date']}, the shares held by the public (not by insiders) were worth ",
-                  num(h["v"], p=h["p"]), f", as stated on the cover of the company's {h['form']} filed {h['filed']}."])
+        s.append([f"On {h['date']}, the shares held by the public (not by insiders or other affiliates, such as "
+                  "large owners) were worth ", num(h["v"], p=h["p"]),
+                  f", as stated on the cover of the company's {h['form']} filed {h['filed']}."])
+        cmp = []
         if h["ps"]:
-            parts = ["In other words, those shares were valued at about ",
-                     num(h["ps"], "eps", "Calculated: public float ÷ revenue of the 12 months to that date"),
-                     " for every $1 of sales the company made over the previous 12 months"]
-            if h["pe"]:
-                parts += [", and about ", num(h["pe"], "eps", "Calculated: public float ÷ net income of the 12 months to that date"),
-                          " for every $1 of profit"]
-            elif h["loss"]:
-                parts += [" (it lost money over those 12 months, so there is no profit to compare with)"]
-            s.append(parts + ["."])
+            cmp.append(["about ", num(h["ps"], "per", "Calculated: public float ÷ revenue of the 12 months to that date"),
+                        " for every $1 of sales"])
+        if h["pe"]:
+            cmp.append(["about ", num(h["pe"], "per", "Calculated: public float ÷ net income of the 12 months to that date"),
+                        " for every $1 of profit"])
+        if cmp:
+            parts = ["Comparing that amount with the company's results over the previous 12 months: "]
+            for i, c in enumerate(cmp):
+                parts += ([", and "] if i else []) + c
+            if not h["pe"] and (h["loss"] or h["noProfit"]):
+                parts += [" (it lost money over those 12 months, so there is no profit to compare with)" if h["loss"]
+                          else " (it made no profit over those 12 months)"]
+            s.append(parts + [". Because some shares are left out, this is lower than a full price-to-sales "
+                              "or price-to-earnings figure would be on that day."])
     return {"id": "valuation", "question": "What is the company valued at?",
             "terms": ["public_float", "market_cap", "pe_ratio", "ps_ratio", "fcf_yield", "calculated"],
             "intro": "Facts only: these figures describe the price the market put on the company — they do not say "
