@@ -147,13 +147,14 @@ def section(facts: dict, fin: dict, subs: dict, kind: str) -> dict:
         s.append([f"On {h['date']}, the shares held by the public (not by insiders) were worth ",
                   num(h["v"], p=h["p"]), f", as stated on the cover of the company's {h['form']} filed {h['filed']}."])
         if h["ps"]:
-            parts = ["That was ", num(h["ps"], "x", "Calculated: public float ÷ revenue of the 12 months to that date"),
-                     " its revenue over the previous 12 months"]
+            parts = ["In other words, those shares were valued at about ",
+                     num(h["ps"], "eps", "Calculated: public float ÷ revenue of the 12 months to that date"),
+                     " for every $1 of sales the company made over the previous 12 months"]
             if h["pe"]:
-                parts += [" and ", num(h["pe"], "x", "Calculated: public float ÷ net income of the 12 months to that date"),
-                          " its net income"]
+                parts += [", and about ", num(h["pe"], "eps", "Calculated: public float ÷ net income of the 12 months to that date"),
+                          " for every $1 of profit"]
             elif h["loss"]:
-                parts += [" (it had a net loss over those 12 months, so there is no earnings multiple)"]
+                parts += [" (it lost money over those 12 months, so there is no profit to compare with)"]
             s.append(parts + ["."])
     return {"id": "valuation", "question": "What is the company valued at?",
             "terms": ["public_float", "market_cap", "pe_ratio", "ps_ratio", "fcf_yield", "calculated"],

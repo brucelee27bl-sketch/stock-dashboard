@@ -277,17 +277,29 @@ function initLive(sec, co, root) {
     const chg = q.pc ? (price - q.pc) / q.pc : null;
     const C = (t) => `<span class="calc" title="${esc(t)}">Calculated</span>`;
     const ni = inp.netIncome?.v, rev = inp.revenue?.v, fcf = inp.fcf?.v;
-    const line = (label, term, val, how) => `<tr><td data-l="Measure">${termHTML(term, label)}</td><td data-l="Value"><b>${val}</b></td><td data-l="How" style="white-space:normal" class="small muted">${how}</td></tr>`;
+    const line = (label, term, val, plain, how) => `<tr><td data-l="Measure">${termHTML(term, label)}</td><td data-l="Value"><b>${val}</b></td>
+      <td data-l="In plain words" style="white-space:normal;text-align:left">${plain}<span class="chg">How: ${how}</span></td></tr>`;
+    const per = (x) => esc(fmt(x, "eps"));
+    const pe = ni > 0 ? mcap / ni : null, ps = rev > 0 ? mcap / rev : null, fy = fcf != null ? fcf / mcap : null;
+    const qtr = esc(inp.quarter);
     const open = marketOpen();
     root.innerHTML = `<div class="live-box">
       <p><b>Price: ${esc(fmt(price, "eps"))}</b>${chg != null ? ` <span class="dir ${chg >= 0 ? "up" : "down"}">${chg >= 0 ? "↑" : "↓"} ${(Math.abs(chg) * 100).toFixed(2)}% vs previous close ${esc(fmt(q.pc, "eps"))}</span>` : ""}
         <span class="small muted"> · ${esc(when)} · ${open ? "market open — refreshes every minute" : "market closed — last price"}</span></p>
       <p class="small third-party">Third-party price (Finnhub) — not from the company or the SEC. Shown only in this browser.</p>
       <div class="table-wrap stack"><table><tbody>
-      ${line("Market value", "market_cap", esc(fmt(mcap, "money")) + " " + C("price × shares"), `price × ${Math.round(inp.shares).toLocaleString("en-US")} shares outstanding on ${esc(inp.sharesDate)} (<a href="${secIndex(co.cik, inp.sharesAccn)}" target="_blank" rel="noopener">filing cover</a>)`)}
-      ${line("P/E", "pe_ratio", ni == null ? "Not reported" : ni > 0 ? esc(fmt(mcap / ni, "x")) + " " + C("market value ÷ net income") : "Not meaningful (loss)", `market value ÷ net income of the 12 months to ${esc(inp.quarter)} (${ni != null ? esc(fmt(ni, "money")) : "Not reported"})`)}
-      ${line("P/S", "ps_ratio", rev > 0 ? esc(fmt(mcap / rev, "x")) + " " + C("market value ÷ revenue") : "Not reported", `market value ÷ revenue of the 12 months to ${esc(inp.quarter)} (${rev != null ? esc(fmt(rev, "money")) : "Not reported"})`)}
-      ${sec.bank ? "" : line("FCF yield", "fcf_yield", fcf != null ? esc(fmt(fcf / mcap, "pct")) + " " + C("free cash flow ÷ market value") : "Not reported", `free cash flow of the 12 months to ${esc(inp.quarter)} ÷ market value`)}
+      ${line("Market value", "market_cap", esc(fmt(mcap, "money")) + " " + C("price × shares"),
+        `Buying every share at today's price would cost about ${esc(fmt(mcap, "money"))}.`, `price × ${Math.round(inp.shares).toLocaleString("en-US")} shares outstanding on ${esc(inp.sharesDate)} (<a href="${secIndex(co.cik, inp.sharesAccn)}" target="_blank" rel="noopener">filing cover</a>)`)}
+      ${line("P/E", "pe_ratio", ni == null ? "Not reported" : ni > 0 ? esc(fmt(pe, "x")) + " " + C("market value ÷ net income") : "Not meaningful (loss)",
+        ni == null ? "Net income is not reported in the filing data, so there is no P/E."
+          : ni > 0 ? `Buyers are paying about ${per(pe)} for every $1 of profit the company made in the 12 months to ${qtr}.`
+          : `The company lost money in the 12 months to ${qtr}, so there is no profit to compare the price with.`, `market value ÷ net income of the 12 months to ${esc(inp.quarter)} (${ni != null ? esc(fmt(ni, "money")) : "Not reported"})`)}
+      ${line("P/S", "ps_ratio", rev > 0 ? esc(fmt(ps, "x")) + " " + C("market value ÷ revenue") : "Not reported",
+        rev > 0 ? `Buyers are paying about ${per(ps)} for every $1 of sales in the 12 months to ${qtr}.` : "Revenue is not reported in the filing data.", `market value ÷ revenue of the 12 months to ${esc(inp.quarter)} (${rev != null ? esc(fmt(rev, "money")) : "Not reported"})`)}
+      ${sec.bank ? "" : line("FCF yield", "fcf_yield", fcf != null ? esc(fmt(fy, "pct")) + " " + C("free cash flow ÷ market value") : "Not reported",
+        fcf == null ? "Free cash flow is not reported in the filing data."
+          : fcf >= 0 ? `For every $100 the company is valued at, its business produced about ${per(fy * 100)} of spare cash in the 12 months to ${qtr}.`
+          : `In the 12 months to ${qtr} the business spent more cash than it brought in (free cash flow ${esc(fmt(fcf, "money"))}), so there was no spare cash.`, `free cash flow of the 12 months to ${esc(inp.quarter)} ÷ market value`)}
       </tbody></table></div>
       <p class="small muted">Facts only — these numbers do not say whether the share is cheap or expensive.
         <button class="btn" id="live-rm">Remove key from this browser</button></p></div>`;
@@ -295,6 +307,43 @@ function initLive(sec, co, root) {
     if (open) timer = setTimeout(draw, 60000); else waitForOpen();
   };
   draw();
+}
+
+/* General explanation of the valuation measures (not from the filing; no verdicts). */
+document.addEventListener("click", (e) => { if (e.target.closest("[data-val-help]")) valuationHelp(); });
+function valuationHelp() {
+  let dlg = document.getElementById("val-help");
+  if (!dlg) {
+    dlg = document.createElement("dialog");
+    dlg.id = "val-help";
+    document.body.appendChild(dlg);
+    dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+  }
+  dlg.innerHTML = `<div class="dh"><h2>How to read these numbers</h2><button class="btn" data-close>Close</button></div>
+  <div class="db">
+    <p class="disclaimer">General explanation — not from the filing, not from the company. Not investment advice.</p>
+    <h3>What each number is</h3>
+    <ul>
+      <li><b>Market value</b> — share price × number of shares: what it would cost to buy the whole company at today's price.</li>
+      <li><b>P/E</b> — how many dollars buyers pay for each $1 of the company's yearly profit (last 12 months).</li>
+      <li><b>P/S</b> — how many dollars buyers pay for each $1 of the company's yearly sales. Useful when there is no profit.</li>
+      <li><b>FCF yield</b> — the spare cash the business produced in a year, as a share of its market value.</li>
+    </ul>
+    <h3>Why one number alone does not mean "cheap" or "expensive"</h3>
+    <ul>
+      <li><b>Growth:</b> buyers usually pay more for each $1 of profit or sales when they expect a company to grow fast, and less when they expect slow growth or decline. A high or low number often reflects those expectations — which may or may not come true.</li>
+      <li><b>Industry:</b> typical levels differ a lot between industries — for example, businesses that keep a large part of each sale as profit usually have a higher P/S than businesses with thin profit margins.</li>
+      <li><b>One-off items:</b> a one-time gain, tax benefit or charge can make a year's profit unusually high or low, which moves the P/E a lot. The "Is it profitable?" section on this page points these out.</li>
+      <li><b>Small or negative profit:</b> when profit is very small the P/E becomes very large; when there is a loss there is no P/E at all.</li>
+      <li><b>Timing:</b> the price changes every minute, but the profit, sales and cash figures only change when a new quarterly report is filed.</li>
+    </ul>
+    <h3>Why the yearly figures (from the 10-K cover) are lower</h3>
+    <p>The yearly figures use the <b>public float</b>: the value of the shares held by the public on one day in the middle of the company's year. Shares held by insiders and other affiliates are left out, so it is lower than the full market value and the multiples are lower than today's P/E and P/S. Compare the yearly figures with each other, not with today's.</p>
+    <p class="small">Sources for the general points: <a href="https://www.investor.gov/introduction-investing/investing-basics/glossary/market-capitalization" target="_blank" rel="noopener">Investor.gov: Market Capitalization</a> ·
+      <a href="https://www.sec.gov/about/reports-publications/beginners-guide-financial-statements" target="_blank" rel="noopener">SEC: Beginners' Guide to Financial Statements</a> ·
+      <a href="https://www.sec.gov/files/form10-k.pdf" target="_blank" rel="noopener">SEC: Form 10-K (cover page: public float)</a></p>
+  </div>`;
+  dlg.showModal();
 }
 
 /* Keep an open page up to date: check every 5 minutes; when the site has new data, refresh in place of
@@ -673,7 +722,7 @@ async function initStory() {
       if (sec.quotes?.length) body += sec.quotes.map(quoteHTML).join("");
       if (sec.trades) body += tradesHTML(sec, co);
       if (sec.holders || sec.olderHolderFilings) body += holdersHTML(sec, co);
-      if (sec.id === "valuation") body += `<div id="live-root"></div>` + floatHTML(sec, co);
+      if (sec.id === "valuation") body += `<p><button class="btn btn-info" data-val-help>ⓘ How to read these numbers</button></p><div id="live-root"></div>` + floatHTML(sec, co);
       if (sec.changes) body += changesHTML(sec.changes);
       if (!sents.length && !sec.quotes?.length && sec.id !== "valuation") body += `<p class="nr">Not reported in the filing data.</p>`;
       if (sec.footnote) body += `<p class="small muted">${esc(sec.footnote)}</p>`;
