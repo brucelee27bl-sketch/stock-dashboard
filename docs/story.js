@@ -1,0 +1,324 @@
+/* Home page (one card per company) and the company "story" page.
+   Sentences come pre-built from the data pipeline (scripts/story.py); this file only renders them.
+   Loaded after app.js (helpers) and glossary.js (ⓘ pop-ups). */
+
+/* How a number is shown: shares in full; "about 823 million" when the filing rounds to millions. */
+function numText(p) {
+  if (p.k === "sharesM") return `about ${Math.round(p.n / 1e6).toLocaleString("en-US")} million`;
+  if (p.k === "shares") return Math.round(p.n).toLocaleString("en-US");
+  return fmt(p.n, p.k === "pct" ? "pct" : "money");
+}
+
+/* Render one sentence: text, linked numbers (with a tappable "Calculated" label), and glossary words. */
+function partsHTML(input, cik) {
+  const parts = input.slice();  // work on a copy (punctuation is moved next to "Calculated" labels)
+  let out = "";
+  let skipNext = false;
+  parts.forEach((p, i) => {
+    if (skipNext) { skipNext = false; return; }
+    const next = parts[i + 1];
+    if (typeof p === "string") {
+      // keep an opening bracket on the same line as the word that follows it
+      if (p.endsWith("(") && next && typeof next === "object" && next.term) {
+        out += esc(p.slice(0, -1)) + `<span class="nowrap">(${termHTML(next.term, next.text)}</span>`;
+        skipNext = true;
+      } else out += esc(p);
+      return;
+    }
+    if (p.term) { out += termHTML(p.term, p.text); return; }
+    const shown = numText(p);
+    out += p.p ? `<a class="v" href="${secIndex(cik, p.p)}" target="_blank" rel="noopener" title="Open the SEC filing this number comes from">${esc(shown)}</a>` : esc(shown);
+    if (p.c) {
+      const nxt = parts[i + 1];
+      const m = typeof nxt === "string" ? nxt.match(/^[.,;:)]+/) : null;
+      out += `<span class="nowrap">${calcBadge(p.c)}${m ? esc(m[0]) : ""}</span>`;
+      if (m) parts[i + 1] = nxt.slice(m[0].length);
+    }
+  });
+  return out;
+}
+
+/* Same sentence as plain text (used inside the clickable home-page cards). */
+function partsText(parts) {
+  return parts.map((p) => typeof p === "string" ? esc(p) : p.term ? esc(p.text) : `<b>${esc(numText(p))}</b>`).join("");
+}
+
+/* Opening of a quote, cut at a sentence end or else at a whole word. */
+function firstSentences(text, max = 230) {
+  if (!text) return "";
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  const end = cut.lastIndexOf(". ");
+  return end > 80 ? cut.slice(0, end + 1) : cut.slice(0, cut.lastIndexOf(" ")).trimEnd() + " …";
+}
+
+function wordsDialog(title, terms) {
+  let dlg = document.getElementById("words-dlg");
+  if (!dlg) {
+    dlg = document.createElement("dialog");
+    dlg.id = "words-dlg";
+    document.body.appendChild(dlg);
+    dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+  }
+  dlg.innerHTML = `<div class="dh"><h2>${esc(title)}</h2><button class="btn" onclick="this.closest('dialog').close()">Close</button></div>
+    <div class="db">${terms.map(glossaryEntryHTML).join("")}</div>`;
+  dlg.showModal();
+}
+
+/* One recent filing: plain heading, then the filing's own first sentence(s), quoted. */
+function recentItemBody(it) {
+  const events = (it.events || []).map((ev) => `<div class="ev">${ev.label ? `<b>${esc(ev.label)}</b>` : ""}
+      ${ev.quote ? `<blockquote class="q-small">“${esc(ev.quote)}”</blockquote>` : ""}</div>`).join("");
+  return `<div><span class="muted small">${esc(it.date)}</span> — ${esc(it.title)}
+      ${it.url ? `<a href="${esc(it.url)}" target="_blank" rel="noopener">Open filing</a>` : ""}</div>${events}
+      ${(it.events || []).some((e) => e.quote) ? `<p class="small muted">Quoted word for word from the filing.</p>` : ""}`;
+}
+
+/* The company's own words, quoted, with the filing they come from. */
+function quoteHTML(q) {
+  const src = q.src ? ` — <a href="${esc(q.src.url)}" target="_blank" rel="noopener">${esc(q.src.form)} filed ${esc(q.src.filed)}</a>` : "";
+  return `<div class="cquote">${q.heading ? `<b>${esc(q.heading)}</b>` : ""}
+    <blockquote class="q-small">“${esc(q.quote)}”</blockquote>
+    <p class="small muted">In the company's own words${src}.</p></div>`;
+}
+
+/* Sentences added to / removed from a section of the annual report compared with the year before. */
+function changesHTML(c) {
+  const list = (xs) => `<ul class="chg-list">${xs.map((x) => `<li>“${esc(x)}”</li>`).join("")}</ul>`;
+  if (!c.added.length && !c.removed.length)
+    return `<p>The wording of this section is the same as in the previous annual report.</p>`;
+  return `<h3 class="sub-q">What changed compared with the previous annual report</h3>
+    ${c.added.length ? `<p><b>New or changed wording</b> (<a href="${esc(c.src.url)}" target="_blank" rel="noopener">${esc(c.src.form)} filed ${esc(c.src.filed)}</a>):</p>${list(c.added)}` : ""}
+    ${c.removed.length ? `<p><b>Wording no longer there</b> (<a href="${esc(c.prevSrc.url)}" target="_blank" rel="noopener">${esc(c.prevSrc.form)} filed ${esc(c.prevSrc.filed)}</a>):</p>${list(c.removed)}` : ""}
+    <p class="small muted">Sentences are compared word for word, so a changed number (for example square feet) shows as both new and removed wording.</p>`;
+}
+
+/* ================= SEARCH, ADD, FAVOURITES =================
+   The site has no server, so adding a company or changing favourites opens a pre-filled GitHub request
+   ("add NVDA"); the repository's workflow applies it and rebuilds the data (about 5 minutes). */
+let SITE = null;      // watchlist.json: companies on the site, favourites, repo
+let TICKERS = null;   // [[ticker, name], …] for every SEC-listed company
+async function siteInfo() {
+  if (!SITE) SITE = await load("data/watchlist.json");
+  return SITE;
+}
+function requestURL(command) {
+  const repo = SITE?.repo;
+  if (!repo) return null;
+  const body = `Sent from the Stock Facts site.\n\nPress "Submit new issue" (or "Create") below. The site will update in about 5 minutes; this request then closes itself.`;
+  return `https://github.com/${repo}/issues/new?title=${encodeURIComponent(command)}&body=${encodeURIComponent(body)}`;
+}
+const onSite = (t) => (SITE?.companies || []).some((c) => c.ticker === t);
+const isFav = (t) => (SITE?.favourites || []).includes(t);
+function starHTML(t) {
+  const fav = isFav(t);
+  const url = requestURL(`${fav ? "unfavourite" : "favourite"} ${t}`);
+  return url ? `<a class="star${fav ? " on" : ""}" href="${esc(url)}" target="_blank" rel="noopener"
+    title="${fav ? "Remove from favourites" : "Add to favourites"} — opens a pre-filled GitHub request; press Submit and the site updates in about 5 minutes">${fav ? "★ Favourite" : "☆ Add to favourites"}</a>` : "";
+}
+function initSearch() {
+  const input = document.getElementById("search"), box = document.getElementById("search-results");
+  if (!input) return;
+  const show = async () => {
+    const q = input.value.trim().toLowerCase();
+    if (!q) { box.hidden = true; return; }
+    await siteInfo();
+    if (!TICKERS) TICKERS = await load("data/tickers.json");
+    const score = ([t, n]) => {
+      const tl = t.toLowerCase(), nl = n.toLowerCase();
+      if (tl === q) return 0;
+      if (tl.startsWith(q)) return 1;
+      if (nl.startsWith(q)) return 2;
+      if (nl.includes(q)) return 3;
+      return 9;
+    };
+    const hits = TICKERS.map((r) => [score(r), r]).filter(([sc]) => sc < 9)
+      .sort((a, b) => a[0] - b[0] || a[1][0].length - b[1][0].length).slice(0, 10).map(([, r]) => r);
+    box.innerHTML = hits.length ? hits.map(([t, n]) => {
+      const add = requestURL(`add ${t}`);
+      const action = onSite(t) ? `<a class="btn btn-info" href="company.html?t=${encodeURIComponent(t)}">Open</a>${starHTML(t)}`
+        : add ? `<a class="btn btn-info" href="${esc(add)}" target="_blank" rel="noopener"
+            title="Opens a pre-filled GitHub request — press Submit; the company's page is ready in about 5 minutes">+ Add to my site</a>` : "";
+      return `<div class="sr"><span><b>${esc(t)}</b> <span class="muted">${esc(n)}</span></span><span class="sr-act">${action}</span></div>`;
+    }).join("") + `<p class="small muted sr-help">"Add" and "☆" open GitHub with the request already filled in: press Submit, and the site updates in about 5 minutes.</p>`
+      : `<p class="small muted sr-help">No US-listed company matches "${esc(input.value)}".</p>`;
+    box.hidden = false;
+  };
+  let t;
+  input.addEventListener("input", () => { clearTimeout(t); t = setTimeout(show, 120); });
+  input.addEventListener("focus", show);
+  document.addEventListener("click", (e) => { if (!e.target.closest(".search")) box.hidden = true; });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { box.hidden = true; input.blur(); }
+    if (e.key === "Enter") { const first = box.querySelector(".sr a"); if (first) first.click(); }
+  });
+}
+
+/* ================= HOME PAGE ================= */
+async function initHome() {
+  const w = await siteInfo();
+  header(w.updated);
+  const cos = w.companies;  // small summaries only: fast even with many companies
+  const cutoff = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+  const recentAll = cos.flatMap((co) => (co.recent || [])
+    .filter((it) => it.date >= cutoff).map((it) => ({ ...it, ticker: co.ticker })))
+    .sort((a, b) => (a.date < b.date ? 1 : -1));
+  const newHTML = recentAll.length
+    ? `<ul class="plain">${recentAll.map((it) => `<li><b>${esc(it.ticker)}</b> ${recentItemBody(it)}</li>`).join("")}</ul>`
+    : `<p class="muted">No company reports were filed in the last 30 days (insider trading forms are not listed here).</p>`;
+
+  const html = `
+    <h1>My companies</h1>
+    <p class="sub">Each page explains how the company is doing, in plain words, using only its own official SEC filings.
+      Click any number to see the filing it comes from. Click any underlined word marked ⓘ for a simple explanation.</p>
+    ${companyListHTML(cos)}
+    <p class="small muted">To add any other US-listed company, use the search box at the top.</p>
+    ${(w.notUpdated || []).length ? `<div class="note">Not updated today (the data failed a safety check, so the previous data is shown):
+      ${w.notUpdated.map(esc).join("; ")}</div>` : ""}
+    <h2>Company reports filed in the last 30 days</h2><div class="card">${newHTML}</div>`;
+  $("main").innerHTML = html;
+}
+
+/* One compact row per company: favourites first, then the rest A–Z. */
+function companyListHTML(cos) {
+  const byName = (a, b) => a.ticker.localeCompare(b.ticker);
+  const favs = cos.filter((co) => isFav(co.ticker)).sort(byName);
+  const rest = cos.filter((co) => !isFav(co.ticker)).sort(byName);
+  const table = (list) => `<div class="co-list" role="list">${list.map(rowHTML).join("")}</div>`;
+  return (favs.length ? `<h2>★ Favourites</h2>${table(favs)}` : "") +
+    `<h2>${favs.length ? "My other companies" : "Companies"} <span class="muted small">(${rest.length})</span></h2>` +
+    (rest.length ? table(rest) : `<p class="muted">All your companies are favourites.</p>`) +
+    (favs.length ? "" : `<p class="small muted">Tip: open a company and press "☆ Add to favourites" to pin it at the top of this list.</p>`);
+}
+
+function rowHTML(co) {
+  const st = { latest: co.latest };
+  const sm = co.summary || {};
+  const rev = sm.revenue, ni = sm.netIncome;
+  const change = sm.revenueYoy != null ? `<span class="chg-inline">${pct(sm.revenueYoy)} vs a year earlier</span>` : "";
+  const note = co.note ? `<span class="row-note" title="${esc(partsText(co.note).replace(/<[^>]+>/g, ""))}">ⓘ one-off item</span>` : "";
+  const stale = co.stale ? `<span class="row-note">not updated today</span>` : "";
+  return `<a class="co-row" role="listitem" href="company.html?t=${encodeURIComponent(co.ticker)}"
+      title="${esc(co.about?.text ? firstSentences(co.about.text, 200) : co.name)}">
+    <span class="r-star">${isFav(co.ticker) ? "★" : ""}</span>
+    <span class="r-name"><b>${esc(co.ticker)}</b> <span class="muted">${esc(co.name)}</span></span>
+    <span class="r-q muted small">${st.latest ? esc(st.latest.label) : ""}</span>
+    <span class="r-rev"><span class="muted small">Revenue</span> ${rev ? `<b>${esc(fmt(rev.v, "money"))}</b>` : '<span class="nr">Not reported</span>'} ${change}</span>
+    <span class="r-ni"><span class="muted small">Net income</span> ${ni ? `<b>${esc(fmt(ni.v, "money"))}</b>` : '<span class="nr">Not reported</span>'} ${note}${stale}</span>
+    <span class="r-open">Open →</span></a>`;
+}
+
+function cardHTML(co) {
+  {
+    const st = co.story || { sections: [] };
+      const grow = st.sections.find((s) => s.id === "growing");
+      const prof = st.sections.find((s) => s.id === "profitable");
+      return `<a class="co-card" href="company.html?t=${co.ticker}">
+        <div class="co-head"><span class="co-name">${esc(co.name)}</span><span class="co-tkr">${esc(co.ticker)}</span>${isFav(co.ticker) ? '<span class="co-star" title="Favourite">★</span>' : ""}</div>
+        <p class="co-about">${co.about?.text ? `“${esc(firstSentences(co.about.text))}”` : `<span class="nr">Business description not available — see the 10-K</span>`}</p>
+        ${st.latest ? `<p class="co-latest">Latest results: <b>${esc(st.latest.label)}</b> (${esc(st.latest.start)} to ${esc(st.latest.end)})</p>` : ""}
+        ${grow?.sentences?.[0] ? `<p>${partsText(grow.sentences[0])}</p>` : ""}
+        ${prof?.sentences?.[0] ? `<p>${partsText(prof.sentences[0])}</p>` : ""}
+        ${prof?.notes?.length ? `<p class="card-note"><b>Note:</b> ${partsText(prof.notes[0])}</p>` : ""}
+        <span class="co-open">Open ${esc(co.ticker)}'s page →</span></a>`;
+  }
+}
+
+/* ================= COMPANY PAGE ================= */
+async function initStory() {
+  const ticker = (new URLSearchParams(location.search).get("t") || "").toUpperCase();
+  let co;
+  try { co = await load(`data/${ticker}.json`); } catch { header(); $("main").innerHTML = `<p>Unknown company.</p>`; return; }
+  await siteInfo().catch(() => null);
+  header(co.updated);
+  document.title = `${co.ticker} — ${co.name}`;
+  const st = co.story || { sections: [] };
+  const latestFiling = co.filings.find((f) => ["10-Q", "10-K"].includes(f.form) && f.reportDate === st.latest?.end);
+
+  const about = co.about?.text
+    ? `<blockquote>“${esc(co.about.text)}”</blockquote>
+       <p class="small muted">Quoted word for word from the company's ${termHTML("form_10k", "annual report (10-K)")} for the fiscal year ending ${esc(co.about.period)} —
+       <a href="${esc(co.about.url)}" target="_blank" rel="noopener">open the 10-K</a>. This is the company's own description of itself.</p>`
+    : `<p class="nr">Not available — <a href="${esc(co.about?.url || "#")}" target="_blank" rel="noopener">see the company's 10-K</a>.</p>`;
+
+  $("main").innerHTML = `
+    <p class="small"><a href="index.html">← My companies</a></p>
+    <h1>${esc(co.name)} <span class="muted">(${esc(co.ticker)})</span></h1>
+    <p class="sub">${esc(co.sicDescription)} · ${termHTML("fiscal_year", "Fiscal year")}: ${esc(fyEndLabel(co.fiscalYearEnd, co.weeks5253))}
+      · <button class="btn btn-info" id="fbtn" title="Automated suggestions — hidden by default">ⓘ Findings (suggestions)</button>
+      ${onSite(co.ticker) ? starHTML(co.ticker) : ""}</p>
+    ${(SITE?.companies || []).find((c) => c.ticker === co.ticker)?.stale ? `<div class="note">This company's data was not updated in the latest run because it failed a safety check; the information below is from the previous update (${esc(co.updated)}).</div>` : ""}
+    <section class="card story"><h2>What does it do?</h2>${about}</section>
+    ${st.latest ? `<p class="latest-line">The answers below use the latest results: <b>${esc(st.latest.label)}</b>
+      (${esc(st.latest.start)} to ${esc(st.latest.end)})${latestFiling ? `, from the company's ${termHTML(latestFiling.form === "10-K" ? "form_10k" : "form_10q", latestFiling.form)} filed ${esc(latestFiling.filed)}
+      (<a href="${esc(latestFiling.url)}" target="_blank" rel="noopener">open it</a>)` : ""}.
+      Every number links to the filing it comes from.</p>` : ""}
+    <div id="sections"></div>
+    <details class="card" id="all-numbers"><summary><b>Show all the numbers</b> <span class="muted small">— full tables by quarter and year, long-term charts, and every recent filing</span></summary>
+      <div id="details-root"><p class="muted">Loading…</p></div></details>`;
+  $("#fbtn").onclick = () => openFindings(co.ticker, co.name);
+
+  const host = $("#sections");
+  const charts = [];
+  st.sections.forEach((sec, i) => {
+    const el = document.createElement("section");
+    el.className = "card story";
+    el.id = sec.id;
+    let body = "";
+    if (sec.id === "recent") {
+      body = sec.items.length
+        ? `<p>In the last ${sec.days} days the company filed these reports with the SEC:</p><ul class="plain">${sec.items.map((it) => `<li>${recentItemBody(it)}</li>`).join("")}</ul>`
+        : `<p>No company reports were filed in the last ${sec.days} days.</p>`;
+      if (sec.insiderCount) body += `<p class="small muted">Not listed: ${sec.insiderCount} insider trading forms (Forms 3, 4, 5 and 144) filed in the same period.</p>`;
+    } else {
+      const sents = (sec.sentences || []).map((s) => `<p>${partsHTML(s, co.cik)}</p>`);
+      if (sec.notes?.length) sents.splice(1, 0, `<div class="note-box"><b>Note — items outside the main business this quarter:</b>${sec.notes.map((s) => `<p>${partsHTML(s, co.cik)}</p>`).join("")}</div>`);
+      body = (sec.intro ? `<p>${esc(sec.intro)}</p>` : "") + sents.join("");
+      if (sec.quotes?.length) body += sec.quotes.map(quoteHTML).join("");
+      if (sec.changes) body += changesHTML(sec.changes);
+      if (!sents.length && !sec.quotes?.length) body += `<p class="nr">Not reported in the filing data.</p>`;
+      if (sec.footnote) body += `<p class="small muted">${esc(sec.footnote)}</p>`;
+      if (sec.chart) body += `<h3 class="chart-title">${esc(sec.chart.title)}</h3><div class="legend" id="lg-${i}"></div><div id="ch-${i}"></div>`;
+      if (sec.whereCash) {
+        body += `<h3 class="sub-q">Where did the cash go?</h3>` + sec.whereCash.sentences.map((s) => `<p>${partsHTML(s, co.cik)}</p>`).join("");
+        body += `<h3 class="chart-title">${esc(sec.whereCash.chart.title)}</h3><div class="legend" id="lg-${i}b"></div><div id="ch-${i}b"></div>`;
+      }
+    }
+    el.innerHTML = `<div class="q-head"><h2>${esc(sec.question)}</h2>
+      ${sec.terms?.length ? `<button class="btn btn-info" data-words="${i}">ⓘ What do these words mean?</button>` : ""}</div>${body}`;
+    host.appendChild(el);
+    if (sec.chart) charts.push([i, sec.chart]);
+    if (sec.whereCash) charts.push([`${i}b`, sec.whereCash.chart]);
+  });
+  host.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-words]");
+    if (b) { const sec = st.sections[+b.dataset.words]; wordsDialog(sec.question, sec.terms); }
+  });
+
+  const colors = ["var(--accent)", "var(--s2)"];
+  const drawAll = () => charts.forEach(([i, c]) => {
+    const series = (c.series || [{ name: c.title, points: c.points }]).map((s, j) => ({
+      name: s.name, color: colors[j % colors.length],
+      points: s.points.map((p) => ({ x: c.time ? new Date(p.x) : p.x, y: p.y, calc: p.calc, label: c.time ? `As of ${p.x}` : p.end ? `${p.x} (ended ${p.end})` : p.x })),
+    }));
+    const lg = $(`#lg-${i}`);
+    const hasCalc = series.some((s) => s.points.some((p) => p.calc && p.y != null));
+    lg.innerHTML = (series.length > 1 ? series.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join("") : "") +
+      (c.allCalc ? `<span>Every bar is ${termHTML("calculated", "Calculated")}: a total of the last four quarters.</span>`
+        : hasCalc && c.type === "bar" ? `<span>Lighter bars = ${termHTML("calculated", "Calculated")} (for example Q4 = full year minus the first nine months)</span>` : "") +
+      `<span>Point at (or tap) the chart for exact figures.</span>`;
+    drawChart($(`#ch-${i}`), series, { type: c.type, kind: c.kind, time: !!c.time, height: 240 });
+  });
+  drawAll();
+  window.addEventListener("resize", debounce(drawAll, 200));
+
+  let detailsDone = false;
+  $("#all-numbers").addEventListener("toggle", (e) => {
+    if (e.target.open && !detailsDone) { detailsDone = true; renderDetails(co, $("#details-root")); }
+  });
+}
+
+const page = document.body.dataset.page;
+({ index: initHome, company: initStory, findings: initFindingsLog })[page]?.().catch((e) => {
+  $("main").innerHTML = `<p class="nr">Could not load data: ${esc(e.message)}</p>`;
+});

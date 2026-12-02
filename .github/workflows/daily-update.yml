@@ -1,0 +1,63 @@
+name: Daily data update
+
+on:
+  schedule:
+    - cron: "30 6 * * *"   # every day 06:30 UTC (after SEC's overnight processing)
+  workflow_dispatch:        # "Run workflow" button for a manual update
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test runner
+        run: pip install pytest
+
+      - name: Run tests (stop here if any fail)
+        run: python -m pytest -q -p no:cacheprovider
+
+      - name: Fetch SEC data, check it, build site data
+        id: build
+        env:
+          SEC_EMAIL: ${{ secrets.SEC_EMAIL }}
+        # Each company is checked separately: one that fails keeps yesterday's data,
+        # the others still update. A failure is reported in the last step (GitHub then emails the owner).
+        run: python -m scripts.build
+        continue-on-error: true
+
+      - name: Publish if anything changed (retried if the site changed meanwhile)
+        env:
+          SEC_EMAIL: ${{ secrets.SEC_EMAIL }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            git add docs/data
+            if git diff --cached --quiet; then echo "No changes."; break; fi
+            git commit -m "Data update $(date -u +%Y-%m-%d)"
+            if git push; then break; fi
+            echo "The site changed meanwhile (e.g. a company was added); rebuilding on top of it (attempt $attempt)"
+            git fetch origin
+            git reset --hard "origin/${GITHUB_REF_NAME}"
+            python -m scripts.build || true   # uses the latest company list
+            sleep $((attempt * 10))
+          done
+
+      - name: Report companies that failed the checks
+        if: steps.build.outcome == 'failure'
+        run: |
+          echo "Some companies failed the data checks and kept their previous data. See the build step log."
+          exit 1

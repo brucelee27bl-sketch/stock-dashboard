@@ -1,0 +1,81 @@
+name: Add company / change favourites
+
+# The site's "Add" and "★" buttons open a pre-filled GitHub issue such as "add NVDA".
+# This runs ONLY for issues opened by the repository owner, updates config.json,
+# rebuilds the data, then comments on and closes the issue.
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: write
+  issues: write
+
+# One group per request, so quick successive requests never cancel each other.
+# Pushes are retried on top of the latest version (see "Publish").
+concurrency:
+  group: manage-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  manage:
+    if: github.event.issue.user.login == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Apply the request to the company list
+        id: apply
+        env:
+          SEC_EMAIL: ${{ secrets.SEC_EMAIL }}
+          TITLE: ${{ github.event.issue.title }}
+        run: |
+          set +e
+          MSG=$(python -m scripts.manage "$TITLE")
+          CODE=$?
+          echo "$MSG"
+          DELIM="MSG_$(openssl rand -hex 8)"
+          {
+            echo "message<<$DELIM"
+            echo "$MSG"
+            echo "$DELIM"
+            echo "ok=$([ $CODE -eq 0 ] && echo true || echo false)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and publish (retried if the site changed meanwhile)
+        id: publish
+        if: steps.apply.outputs.ok == 'true'
+        env:
+          SEC_EMAIL: ${{ secrets.SEC_EMAIL }}
+          TITLE: ${{ github.event.issue.title }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            python -m scripts.build || true
+            git add config.json docs/data
+            git diff --cached --quiet || git commit -m "Site request: $TITLE"
+            if git push; then break; fi
+            echo "Someone else updated the site; starting again from the latest version (attempt $attempt)"
+            git fetch origin
+            git reset --hard "origin/${GITHUB_REF_NAME}"
+            python -m scripts.manage "$TITLE"
+            sleep $((attempt * 10))
+          done
+          python -m scripts.manage --status "$TITLE" > status.txt || true
+          echo "status<<STATUS_END" >> "$GITHUB_OUTPUT"; cat status.txt >> "$GITHUB_OUTPUT"; echo "STATUS_END" >> "$GITHUB_OUTPUT"
+
+      - name: Reply and close
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MSG: ${{ steps.apply.outputs.message }}
+          STATUS: ${{ steps.publish.outputs.status }}
+        run: |
+          gh issue comment ${{ github.event.issue.number }} --repo ${{ github.repository }} --body "$MSG $STATUS"
+          gh issue close ${{ github.event.issue.number }} --repo ${{ github.repository }}

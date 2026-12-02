@@ -1,0 +1,638 @@
+"""Plain-English story for each company page, generated from the filing data.
+
+Rules: facts only, neutral words (up / down / higher / lower), every number links to its
+filing, no opinions or predictions. Reasons are only given when the filing data itself
+shows them (e.g. a tax benefit line, a gain on investments) or in the company's own quoted
+words. A sentence is a list of parts:
+  "text"                                         plain words
+  {"n": value, "k": kind, "p": accn, "c": note}   a number (linked to its filing; c = how it was Calculated)
+  {"term": key, "text": "net income"}             a glossary word (ⓘ pop-up on the site)
+Sentences whose figures are missing are left out (never estimated).
+"""
+from __future__ import annotations
+
+import re
+from datetime import date, timedelta
+
+PLAIN_8K = {
+    "1.01": "Signed a major agreement",
+    "1.02": "Ended a major agreement",
+    "1.05": "Cybersecurity incident",
+    "2.01": "Completed an acquisition or sale of assets",
+    "2.02": "Financial results",
+    "2.03": "New debt or similar obligation",
+    "2.05": "Exit or restructuring costs (for example job cuts)",
+    "2.06": "Major write-down (impairment)",
+    "3.01": "Stock-exchange listing notice",
+    "3.02": "Shares issued without public registration",
+    "4.01": "Change of auditor",
+    "4.02": "Earlier financial statements should no longer be relied on",
+    "5.01": "Change in control",
+    "5.02": "Directors or senior officers (changes or pay)",
+    "5.03": "Change to bylaws (company rules) or fiscal year",
+    "5.07": "Shareholder vote results",
+    "7.01": "Information shared with investors",
+    "8.01": "Other event",
+}
+PLAIN_FORM = {
+    "10-K": "Annual report", "10-K/A": "Amended annual report",
+    "10-Q": "Quarterly report", "10-Q/A": "Amended quarterly report",
+    "DEF 14A": "Proxy statement (annual meeting, board elections, executive pay)",
+    "SC 13G": "A large shareholder (5% or more) reported its stake",
+    "SC 13G/A": "A large shareholder (5% or more) updated its stake",
+    "SC 13D": "An active large shareholder (5% or more) reported its stake",
+    "SC 13D/A": "An active large shareholder (5% or more) updated its stake",
+    "SCHEDULE 13G": "A large shareholder (5% or more) reported its stake",
+    "SCHEDULE 13G/A": "A large shareholder (5% or more) updated its stake",
+    "SCHEDULE 13D": "An active large shareholder (5% or more) reported its stake",
+    "SCHEDULE 13D/A": "An active large shareholder (5% or more) updated its stake",
+    "S-8": "Registered shares for employee stock plans",
+    "S-1": "Registration of securities for sale", "S-3": "Registration of securities for possible future sale",
+    "S-3ASR": "Registration of securities for possible future sale",
+}
+INSIDER_FORMS = {"3", "4", "5", "144", "3/A", "4/A", "5/A"}
+BIG = 0.2  # an item is "a big part" of net income when it is at least 20% of it
+
+
+# ---- part builders ------------------------------------------------------------------------
+def N(f: dict | None, kind: str = "money"):
+    if not f:
+        return None
+    return {"n": f["v"], "k": kind, "p": f.get("p") or f["s"][-1], "c": f.get("c") or False}
+
+
+def NA(f: dict | None, kind: str = "money"):
+    """The absolute value of a figure (for 'a loss of $X', 'a benefit of $X')."""
+    n = N(f, kind)
+    return {**n, "n": abs(n["n"])} if n else None
+
+
+def T(key: str, text: str):
+    return {"term": key, "text": text}
+
+
+def _ok(parts):
+    """Drop a sentence if any of its numbers is missing."""
+    return None if parts is None or any(p is None for p in parts) else parts
+
+
+def change(cur: dict, prior: dict, kind: str = "money", base_words: str = "a year earlier"):
+    """'up 12.3% from $1.0B a year earlier' / 'down …' / 'compared with … a year earlier'."""
+    if not cur or not prior:
+        return None
+    a, b = cur["v"], prior["v"]
+    if b > 0 and a >= 0 and abs(a / b - 1) <= 5:
+        if a == b:
+            return ["unchanged from ", N(prior, kind), f" {base_words}"]
+        word = "up" if a > b else "down"
+        return [f"{word} {abs(a / b - 1) * 100:.1f}% from ", N(prior, kind), f" {base_words}"]
+    return ["compared with ", N(prior, kind), f" {base_words}"]
+
+
+def flat(*items):
+    """Join text, numbers and (nested) lists into one sentence; None if a required part is missing."""
+    out = []
+    for x in items:
+        if x is None:
+            return None
+        if isinstance(x, list):
+            inner = flat(*x)
+            if inner is None:
+                return None
+            out.extend(inner)
+        else:
+            out.append(x)
+    return out
+
+
+def opt(cond, *items):
+    """Optional clause: included only when cond is truthy (and its parts exist)."""
+    return flat(*items) or [] if cond else []
+
+
+def money_word(f: dict) -> list:
+    """'a profit of $X' / 'a loss of $X'."""
+    return ["a profit of ", N(f)] if f["v"] >= 0 else ["a loss of ", NA(f)]
+
+
+# ---- helpers on the data ---------------------------------------------------------------------
+def _year_ago(qs, row):
+    return next((q for q in qs if q["fy"] == row["fy"] - 1 and q["q"] == row["q"]), None)
+
+
+def _dates(row):
+    return f"{row['start']} to {row['end']}" if row.get("start") else f"ended {row['end']}"
+
+
+def _chart_quarters(qs, key, n=20, src="values", calc_flag=True):
+    out = []
+    for q in qs[-n:]:
+        f = q.get(src, {}).get(key)
+        out.append({"x": q["label"], "y": f["v"] if f else None, "p": (f or {}).get("p"),
+                    "calc": bool(calc_flag and f and f.get("c")), "end": q["end"]})
+    return out
+
+
+def _ytd(qs, key):
+    """Year-to-date total of the current fiscal year's quarters (all must be reported)."""
+    last = qs[-1]
+    rows = [q for q in qs if q["fy"] == last["fy"]]
+    if not rows or [q["q"] for q in rows] != list(range(1, last["q"] + 1)):
+        return None
+    facts = [q["values"].get(key) for q in rows]
+    if not all(facts):
+        return None
+    newest = max(facts, key=lambda f: (f["filed"], f.get("p", "")))
+    return {"v": sum(f["v"] for f in facts), "s": sorted({a for f in facts for a in f["s"]}),
+            "p": newest.get("p"), "filed": newest["filed"],
+            "c": f"Calculated: sum of Q1 to Q{last['q']} FY{last['fy']}", "n": last["q"]}
+
+
+# ---- sections ------------------------------------------------------------------------------
+def growing(fin):
+    qs = fin["quarterly"]
+    last = qs[-1]
+    ya = _year_ago(qs, last)
+    rev, rev_ya = last["values"].get("revenue"), (ya or {}).get("values", {}).get("revenue")
+    s = [_ok(flat(T("revenue", "Revenue"), " was ", N(rev), f" in {last['label']} ({_dates(last)})",
+                  opt(change(rev, rev_ya), ", ", change(rev, rev_ya)), "."))]
+    t, t_ya = last.get("ttm", {}).get("revenue"), (ya or {}).get("ttm", {}).get("revenue")
+    if t:
+        ch = change(t, t_ya, base_words="in the 12 months before")
+        s.append(_ok(flat("Over the ", T("ttm", "last 12 months"), ", revenue added up to ", N(t), opt(ch, ", ", ch), ".")))
+    streak, direction = 0, None
+    for q in reversed(qs):
+        g = q.get("growth", {}).get("revenue", {})
+        if "revenue" not in q["values"] or g.get("yoyFrom") is None or q["values"]["revenue"]["v"] == g["yoyFrom"]:
+            break
+        d = "higher" if q["values"]["revenue"]["v"] > g["yoyFrom"] else "lower"
+        if direction and d != direction:
+            break
+        direction = d
+        streak += 1
+    if streak >= 2:
+        s.append([f"Revenue has been {direction} than in the same quarter a year earlier for {streak} "
+                  f"quarters in a row (since {qs[-streak]['label']})."])
+    if fin["annual"]:
+        a = fin["annual"][-1]
+        pa = next((x for x in fin["annual"] if x["fy"] == a["fy"] - 1), None)
+        ra, rp = a["values"].get("revenue"), (pa or {}).get("values", {}).get("revenue")
+        ch = change(ra, rp, base_words=f"in FY{a['fy'] - 1}")
+        s.append(_ok(flat("In its last full ", T("fiscal_year", "fiscal year"), f" (FY{a['fy']}), revenue was ",
+                          N(ra), opt(ch, ", ", ch), ".")))
+        c5 = a["values"].get("revenueCagr5")
+        if c5:
+            s.append(_ok(flat(f"Over the 5 years to FY{a['fy']}, revenue grew by an average of ",
+                              N(c5, "pct"), " a year (", T("cagr", "compound annual growth"), ").")))
+    return {"id": "growing", "question": "Is it growing?",
+            "terms": ["revenue", "ttm", "fiscal_year", "cagr", "calculated"],
+            "sentences": [x for x in s if x],
+            "chart": {"title": "Revenue each quarter (last 5 years)", "type": "bar", "kind": "money",
+                      "points": _chart_quarters(qs, "revenue")}}
+
+
+def one_offs(v: dict, label: str) -> list:
+    """Sentences naming big items outside the main business, only from lines in the filing data."""
+    ni, op, pre, tax = v.get("netIncome"), v.get("operatingIncome"), v.get("pretaxIncome"), v.get("incomeTax")
+    out = []
+    if not ni or abs(ni["v"]) < 1:
+        return out
+    big = lambda f: f is not None and abs(f["v"]) >= BIG * abs(ni["v"])
+    if tax and tax["v"] < 0 and big(tax):
+        out.append(flat(f"In {label} the ", T("income_tax", "income tax"), " line added ", NA(tax),
+                        " to net income (an ", T("tax_benefit", "income tax benefit"), ") instead of reducing it",
+                        opt(pre, "; ", T("pretax_income", "income before taxes"), " was ", N(pre)), "."))
+        va = v.get("valuationAllowance")
+        if va and va["v"] < 0 and abs(va["v"]) >= 0.5 * abs(tax["v"]):
+            out.append(flat("The company's tax figures show this came mainly from releasing a ",
+                            T("valuation_allowance", "valuation allowance"), " of ", NA(va),
+                            " — an accounting entry, not cash received."))
+    if op and pre and big({"v": pre["v"] - op["v"]}):
+        gains = v.get("investmentGains")
+        diff = "added" if pre["v"] > op["v"] else "took away"
+        out.append(flat("Items outside the main business ", diff, " a large amount: ",
+                        T("operating_income", "operating income"), " was ", N(op), ", while ",
+                        T("pretax_income", "income before taxes"), " was ", N(pre), ".",
+                        opt(big(gains), " This includes a ", "gain" if (gains or {}).get("v", 0) >= 0 else "loss",
+                            " on investments of ", NA(gains), ".")))
+    return [x for x in out if _ok(x)]
+
+
+def profitable(fin, kind, why=None):
+    qs = fin["quarterly"]
+    last = qs[-1]
+    ya = _year_ago(qs, last)
+    v, vy = last["values"], (ya or {}).get("values", {})
+    s, notes = [], one_offs(v, last["label"])
+    if notes and ((why or {}).get("explanations") or {}).get("items"):
+        topics = {i["topic"] for i in why["explanations"]["items"]}
+        if topics & {"other", "tax"}:
+            notes.append(["The company's own explanation of these items is quoted under \"Why did the results change?\" below."])
+    ni = v.get("netIncome")
+    if ni:
+        s.append(flat(f"In {last['label']} the company reported ", T("net_income", "net income"), " of ", N(ni),
+                      opt(vy.get("netIncome"), "; a year earlier it was ", N(vy.get("netIncome"))), "."))
+    if v.get("netMargin"):
+        m = v["netMargin"]["v"]
+        cents = (f" — about {abs(m) * 100:.0f} cents of {'profit' if m >= 0 else 'loss'} for every $1 of revenue"
+                 if not notes and abs(m) <= 1 else "")
+        s.append(_ok(flat("That is a ", T("net_margin", "net margin"), " of ", N(v["netMargin"], "pct"), cents,
+                          opt(vy.get("netMargin"), " (", N(vy.get("netMargin"), "pct"), " a year earlier)"),
+                          " (see the note above)." if notes else ".")))
+    if v.get("operatingMargin"):
+        s.append(_ok(flat(T("operating_margin", "Operating margin"), " — profit from the main business, before "
+                          "interest, taxes and other items, as a share of revenue — was ", N(v["operatingMargin"], "pct"),
+                          opt(vy.get("operatingMargin"), ", compared with ", N(vy.get("operatingMargin"), "pct"),
+                              " a year earlier"), ".")))
+    t, ty = last.get("ttm", {}).get("netIncome"), (ya or {}).get("ttm", {}).get("netIncome")
+    if t:
+        s.append(_ok(flat("Over the last 12 months, net income was ", money_word(t),
+                          opt(ty, "; in the 12 months before it was ", money_word(ty) if ty else None),
+                          f" (this includes {last['label']}'s items noted above)." if notes else ".")))
+    return {"id": "profitable", "question": "Is it profitable?",
+            "terms": ["net_income", "net_margin", "operating_income", "operating_margin", "pretax_income",
+                      "income_tax", "tax_benefit", "valuation_allowance", "ttm"],
+            "notes": notes,
+            "sentences": [x for x in s if x],
+            "chart": {"title": "Net income each quarter (last 5 years)", "type": "bar", "kind": "money",
+                      "points": _chart_quarters(qs, "netIncome")}}
+
+
+def cash(fin):
+    qs = fin["quarterly"]
+    last = qs[-1]
+    t = last.get("ttm", {})
+    s = []
+    if t.get("ocf") and t.get("capex") and t.get("fcf"):
+        s.append(flat("Over the last 12 months the business brought in ", N(t["ocf"]), " of cash from its "
+                      "day-to-day operations (", T("ocf", "operating cash flow"), ") and spent ", N(t["capex"]),
+                      " on buildings, equipment and similar long-term assets (", T("capex", "capital expenditures"),
+                      "). What was left is ", T("fcf", "free cash flow"), ": ", N(t["fcf"]), "."))
+        if t.get("netIncome"):
+            s.append(flat("For comparison, net income over the same 12 months was ", N(t["netIncome"]),
+                          ". Cash and profit can differ because of timing and items that are not paid in cash."))
+    else:
+        a = fin["annual"][-1] if fin["annual"] else None
+        av = a["values"] if a else {}
+        if av.get("ocf") and av.get("capex") and av.get("fcf"):
+            s.append(flat(f"In FY{a['fy']} the business brought in ", N(av["ocf"]), " from operations (",
+                          T("ocf", "operating cash flow"), ") and spent ", N(av["capex"]), " on ",
+                          T("capex", "capital expenditures"), ", leaving ", T("fcf", "free cash flow"), " of ",
+                          N(av["fcf"]), ". (A 12-month total for the latest quarters is not available.)"))
+    spend = [(k, w) for k, w in (("buybacks", "buying back its own shares"), ("acquisitions", "buying other businesses"))
+             if t.get(k) and t[k]["v"] > 0]
+    if spend:
+        parts = ["Over the last 12 months it also spent "]
+        for i, (k, w) in enumerate(spend):
+            parts += ([" and "] if i else []) + [N(t[k]), f" {w}"]
+        s.append(flat(*parts, "."))
+    return {"id": "cash", "question": "Does it bring in cash?",
+            "terms": ["ocf", "capex", "fcf", "net_income", "buybacks", "acquisitions", "ttm"],
+            "sentences": [x for x in s if x],
+            "chart": {"title": "Free cash flow over rolling 12-month periods (each bar = the 12 months to that quarter; Calculated)",
+                      "type": "bar", "kind": "money", "allCalc": True,
+                      "points": _chart_quarters(qs, "fcf", src="ttm", calc_flag=False)}}
+
+
+def lending(fin):
+    qs = fin["quarterly"]
+    last = qs[-1]
+    ya = _year_ago(qs, last)
+    v, vy = last["values"], (ya or {}).get("values", {})
+    s = []
+    if v.get("deposits"):
+        s.append(_ok(flat(f"At the end of {last['label']} customers had ", N(v["deposits"]), " in ",
+                          T("deposits", "deposits"), " with the company",
+                          opt(vy.get("deposits"), ", ", change(v["deposits"], vy.get("deposits"))), ".")))
+    if v.get("netInterestIncome"):
+        s.append(_ok(flat(T("net_interest_income", "Net interest income"),
+                          " — interest earned on loans and investments minus interest paid — was ",
+                          N(v["netInterestIncome"]), f" in {last['label']}",
+                          opt(vy.get("netInterestIncome"), ", ", change(v["netInterestIncome"], vy.get("netInterestIncome"))), ".")))
+    if v.get("noninterestIncome"):
+        s.append(_ok(flat(T("noninterest_income", "Non-interest income"), " — fees and other income — was ",
+                          N(v["noninterestIncome"]),
+                          opt(vy.get("noninterestIncome"), ", ", change(v["noninterestIncome"], vy.get("noninterestIncome"))), ".")))
+    if v.get("loansHeldForSale"):
+        s.append(_ok(flat("It held ", N(v["loansHeldForSale"]), " of ", T("loans_hfs", "loans held for sale"),
+                          opt(vy.get("loansHeldForSale"), ", ", change(v["loansHeldForSale"], vy.get("loansHeldForSale"))),
+                          ". It also keeps other loans, which its balance sheet reports on separate lines (some under the "
+                          "company's own labels, not in the standard SEC data) — see the balance sheet in its latest report.")))
+    ocf = last.get("ttm", {}).get("ocf")
+    if ocf:
+        s.append(flat(*(["Over the last 12 months it used ", NA(ocf), " of cash in its operations ("]
+                        if ocf["v"] < 0 else ["Over the last 12 months its operations brought in ", N(ocf), " of cash ("]),
+                      T("ocf", "operating cash flow"), "). For a lender like this, operating cash flow includes loans it "
+                      "makes in order to sell them later, so ", T("fcf", "free cash flow"), " is not shown."))
+    return {"id": "lending", "question": "How is the lending business doing?",
+            "terms": ["deposits", "net_interest_income", "noninterest_income", "loans_hfs", "loans_hfi", "ocf"],
+            "sentences": [x for x in s if x],
+            "chart": {"title": "Customer deposits at each quarter end (last 5 years)", "type": "line",
+                      "kind": "money", "points": _chart_quarters(qs, "deposits")}}
+
+
+def owes(fin, kind, why=None):
+    qs = fin["quarterly"]
+    last = qs[-1]
+    ya = _year_ago(qs, last)
+    v, vy = last["values"], (ya or {}).get("values", {})
+    t = last.get("ttm", {})
+    has_debt_line = any(r["values"].get("totalDebt") for r in fin["annual"] + qs)
+    s = []
+    if v.get("cash") and v.get("totalDebt"):
+        s.append(flat(f"At the end of {last['label']} ({last['end']}) it had ", N(v["cash"]), " in ",
+                      T("cash", "cash and cash equivalents"), " and ", N(v["totalDebt"]), " of ",
+                      T("total_debt", "total debt"), "."))
+        nd = v.get("netDebt")
+        if nd:
+            s.append(flat("That is ", NA(nd), " more cash than debt." if nd["v"] < 0 else " more debt than cash (",
+                          *([] if nd["v"] < 0 else [T("net_debt", "net debt"), ")."])))
+        if vy.get("cash") and vy.get("totalDebt"):
+            s.append(flat("A year earlier: cash ", N(vy["cash"]), ", total debt ", N(vy["totalDebt"]), "."))
+            rise = v["totalDebt"]["v"] - vy["totalDebt"]["v"]
+            spend = [(k, w) for k, w in (("buybacks", "buying back its own shares"),
+                                         ("acquisitions", "buying other businesses")) if t.get(k) and t[k]["v"] > 0]
+            spent = sum(t[k]["v"] for k, _ in spend)
+            # only put the two side by side when the spending is comparable in size to the debt increase
+            if vy["totalDebt"]["v"] > 0 and rise > 0.25 * vy["totalDebt"]["v"] and spend and spent >= 0.5 * rise:
+                parts = ["Debt rose by ", {"n": rise, "k": "money", "p": v["totalDebt"].get("p"),
+                                           "c": "Calculated: total debt now − total debt a year earlier"},
+                         " over the year. Over the same 12 months the company spent "]
+                for i, (k, w) in enumerate(spend):
+                    parts += ([" and "] if i else []) + [N(t[k]), f" {w}"]
+                s.append(flat(*parts, "."))
+    elif v.get("cash"):
+        s.append(flat(f"At the end of {last['label']} ({last['end']}) it had ", N(v["cash"]), " in ",
+                      T("cash", "cash and cash equivalents"), ".",
+                      " Its balance sheet shows no debt (borrowed money)." if not has_debt_line else
+                      " Total debt is not reported for this date."))
+    if kind == "bank" and v.get("deposits"):
+        s.append(flat("As a bank, it also holds ", N(v["deposits"]), " of customer ", T("deposits", "deposits"),
+                      ", which fund its lending and are not counted as debt here."))
+    if v.get("equity"):
+        s.append(_ok(flat(T("equity", "Shareholders' equity"), " was ", N(v["equity"]),
+                          opt(vy.get("equity"), ", ", change(v["equity"], vy.get("equity"))), ".")))
+    pts_cash = _chart_quarters(qs, "cash")
+    pts_debt = _chart_quarters(qs, "totalDebt")
+    series = [{"name": "Cash and cash equivalents", "points": pts_cash}]
+    if any(p["y"] is not None for p in pts_debt):
+        series.append({"name": "Total debt", "points": pts_debt})
+    title = ("Cash and total debt at each quarter end (last 5 years)" if len(series) > 1
+             else "Cash and cash equivalents at each quarter end (last 5 years)")
+    dq = []
+    pr = (why or {}).get("proceeds") or {}
+    for qt in pr.get("quotes") or []:
+        dq.append(_q("What it said it used borrowed money for (latest report)", qt, pr.get("source")))
+    up = (why or {}).get("useOfProceeds")
+    if up:
+        dq.append(_q(f"What it said it would use the money for ({up['source']['form']} prospectus filed "
+                     f"{up['source']['filed']})", up["quote"], up["source"]))
+    return {"id": "owes", "question": "What does it owe, and what does it have?", "quotes": dq,
+            "terms": ["cash", "total_debt", "net_debt", "equity", "buybacks"] + (["deposits"] if kind == "bank" else []),
+            "sentences": [x for x in s if x],
+            "chart": {"title": title, "type": "line", "kind": "money", "series": series}}
+
+
+def _shares_part(c):
+    """Cover-page share count; counts given 'in millions' in the filing are shown as 'about N million'."""
+    rounded = c["v"] >= 1e8 and c["v"] % 1_000_000 == 0
+    return {"n": c["v"], "k": "sharesM" if rounded else "shares", "p": c["p"], "c": False}, rounded
+
+
+def shares(fin, why=None):
+    cs = fin.get("coverShares") or []
+    qs = fin["quarterly"]
+    s = []
+    if cs:
+        now = cs[-1]
+        target = date.fromisoformat(now["date"]) - timedelta(days=365)
+        older = [c for c in cs if date.fromisoformat(c["date"]) <= target + timedelta(days=45)]
+        then = older[-1] if older else None
+        pn, rn = _shares_part(now)
+        s.append(["The company had ", pn, " ", T("shares_outstanding", "shares outstanding"),
+                  f" on {now['date']} (as stated on the cover of its latest report"
+                  + ("; the filing gives this figure rounded to the nearest million" if rn else "") + ")."])
+        if then:
+            pt, rt = _shares_part(then)
+            ch = (now["v"] - then["v"]) / then["v"]
+            word = "fewer" if ch < 0 else "more"
+            s.append([f"On {then['date']} it had ", pt, f" — so there are now {'about ' if (rn or rt) else ''}"
+                      f"{abs(ch) * 100:.1f}% {word} shares."])
+            size = "a slightly " if abs(ch) < 0.05 else "a "
+            if ch < 0:
+                s.append([f"Fewer shares means each share is {size}larger slice of the company (often the "
+                          "result of ", T("buybacks", "share buybacks"), ")."])
+            elif ch > 0:
+                s.append([f"More shares means each existing share is {size}smaller slice of the company (",
+                          T("dilution", "dilution"), ")."])
+    bb = qs[-1].get("ttm", {}).get("buybacks") if qs else None
+    if bb and bb["v"] > 0:
+        s.append(flat("Over the last 12 months it spent ", N(bb), " buying back its own shares."))
+    elif qs:
+        y = _ytd(qs, "buybacks")
+        if y and y["v"] > 0:
+            s.append(flat(f"In the first {y['n']} quarter{'s' if y['n'] > 1 else ''} of FY{qs[-1]['fy']} it spent ",
+                          N(y), " buying back its own shares (a 12-month total is not available)."))
+    pts = [{"x": c["date"], "y": c["v"], "p": c["p"], "calc": False, "end": c["date"]}
+           for c in cs if c["date"] >= (date.fromisoformat(cs[-1]["date"]) - timedelta(days=5 * 366)).isoformat()] if cs else []
+    ps = (why or {}).get("potentialShares") or {}
+    pq = [_q("Shares that could be created in future (from its latest report)", qt, ps.get("source"))
+          for qt in ps.get("quotes") or []]
+    if pq:
+        s.append(["The company's latest report also describes rights that could create a large number of new "
+                  "shares (each is at least 5% of the shares outstanding today) — quoted below."])
+    return {"id": "shares", "question": "Is the share count going up or down?", "quotes": pq,
+            "terms": ["shares_outstanding", "buybacks", "dilution"],
+            "sentences": [x for x in s if x],
+            "chart": {"title": "Shares outstanding (from each report's cover page, last 5 years)", "type": "line",
+                      "kind": "shares", "time": True, "points": pts}}
+
+
+def recent(filings, today: date, quotes: dict | None = None, days: int = 90):
+    """Recent company reports in plain words, each with the filing's own first sentence quoted."""
+    quotes = quotes or {}
+    cutoff = (today - timedelta(days=days)).isoformat()
+    items, insider = [], 0
+    for f in filings:
+        if f["filed"] < cutoff:
+            continue
+        if f["form"] in INSIDER_FORMS:
+            insider += 1
+            continue
+        q = quotes.get(f["accn"]) or {}
+        if f["form"].startswith("8-K"):
+            codes = [i["code"] for i in f.get("items", []) if i["code"] in PLAIN_8K]
+            events = [{"label": PLAIN_8K[c], "code": c, "quote": (q.get("items") or {}).get(c)} for c in codes]
+            if any(e["quote"] for e in events):
+                events = [e for e in events if e["quote"]]
+            title = "Event report (8-K)" + (" — amended" if f["form"] == "8-K/A" else "")
+        else:
+            label = PLAIN_FORM.get(f["form"])
+            if not label:
+                continue
+            period = (f" for the period ending {f['reportDate']}" if f.get("reportDate")
+                      and f["form"] in ("10-K", "10-Q", "10-K/A", "10-Q/A") else "")
+            reg = q.get("registration") or ""
+            if f["form"].startswith(("S-1", "S-3")) and re.search(r"selling (stock|share|security)holders?", reg, re.I):
+                label = "Registration of shares that existing shareholders may resell"
+            title = f"{label} ({f['form']}){period}"
+            events = [{"label": "", "code": "", "quote": reg}] if reg else []
+        items.append({"date": f["filed"], "form": f["form"], "title": title, "events": events, "url": f.get("url")})
+    return {"id": "recent", "question": "What happened recently?",
+            "terms": ["form_10k", "form_10q", "form_8k"],
+            "items": items, "insiderCount": insider, "days": days}
+
+
+# ---- "why" sections: the company's own words and figures (see scripts/why.py) ------------------------
+def _q(heading: str, quote: str, src: dict | None) -> dict:
+    return {"heading": heading, "quote": quote, "src": src}
+
+
+def sells(fin, why):
+    seg = (why or {}).get("segments")
+    if not seg:
+        return None
+    acc = seg["source"]["accn"]
+    total = sum(x["v"] for x in seg["lines"])
+    s = []
+    for x in seg["lines"]:
+        cur = {"v": x["v"], "s": [acc], "p": acc, "filed": seg["source"]["filed"]}
+        prior = {"v": x["prior"], "s": [acc], "p": acc, "filed": seg["source"]["filed"]} if x.get("prior") else None
+        share = {"v": x["v"] / total, "s": [acc], "p": acc, "filed": cur["filed"],
+                 "c": "Calculated: this line ÷ the sum of all lines shown"}
+        ch = change(cur, prior)
+        s.append(_ok(flat(f"{x['label']}: ", N(cur), " (", N(share, "pct"), " of the total shown)", opt(ch, ", ", ch), ".")))
+    note = None if seg["addsUp"] else ("These lines are as tagged in the filing; together they do not exactly match total "
+                                       "revenue (the company reports other items or adjustments separately).")
+    return {"id": "sells", "question": "What does it sell?",
+            "terms": ["revenue", "segment"],
+            "intro": (f"Revenue in {seg['period']} by {'business segment' if seg['axis'] == 'segment' else 'product or service'}, "
+                      "as reported in the company's quarterly filing:"),
+            "sentences": [x for x in s if x], "footnote": note, "src": seg["source"],
+            "chart": {"title": f"Revenue by {'segment' if seg['axis'] == 'segment' else 'product or service'}, "
+                               f"{seg['period']}", "type": "bar", "kind": "money",
+                      "points": [{"x": x["label"], "y": x["v"], "p": acc, "calc": False, "end": ""} for x in seg["lines"]]}}
+
+
+def explain(why):
+    ex = (why or {}).get("explanations") or {}
+    items = ex.get("items") or []
+    if not items:
+        return None
+    return {"id": "explain", "question": "Why did the results change?",
+            "terms": ["form_10q", "mdna"],
+            "intro": "The company's own explanations, quoted word for word from the management discussion (MD&A) "
+                     "in its latest report:",
+            "quotes": [_q(i["heading"], i["quote"], ex["source"]) for i in items], "sentences": []}
+
+
+def where_cash(fin):
+    t = dict(fin.get("ttmYtd") or {})
+    t.update(fin["quarterly"][-1].get("ttm", {}) if fin["quarterly"] else {})  # 4-quarter sums first, else year-to-date method
+    rows = [("Day-to-day operations", "ocf", 1), ("New borrowing", "debtIssued", 1),
+            ("Buildings and equipment", "capex", -1), ("Share buybacks", "buybacks", -1),
+            ("Buying other businesses", "acquisitions", -1), ("Dividends", "dividends", -1),
+            ("Debt repaid", "debtRepaid", -1)]
+    have = [(label, t[k], sign) for label, k, sign in rows if t.get(k) and t[k]["v"] != 0]
+    if len(have) < 3:
+        return None, None
+    ins = [h for h in have if h[2] > 0]
+    outs = [h for h in have if h[2] < 0]
+    s = []
+    if ins:
+        s.append(flat("Over the last 12 months, cash came in from: ",
+                      *[[("; " if i else ""), lbl.lower(), " ", N(f)] for i, (lbl, f, _) in enumerate(ins)], "."))
+    if outs:
+        s.append(flat("Cash went out for: ",
+                      *[[("; " if i else ""), lbl.lower(), " ", N(f)] for i, (lbl, f, _) in enumerate(outs)], "."))
+    last = fin["quarterly"][-1]
+    ya = next((q for q in fin["quarterly"] if q["fy"] == last["fy"] - 1 and q["q"] == last["q"]), None)
+    d_now, d_then = last["values"].get("totalDebt"), (ya or {}).get("values", {}).get("totalDebt")
+    yn = fin.get("ytdNow") or {}
+    extra = [(lbl, yn[k]) for lbl, k in (("new borrowing", "debtIssued"), ("debt repaid", "debtRepaid"))
+             if k not in t and k in yn and yn[k]["v"] > 0 and yn[k]["q"] < 4]
+    if extra:
+        q, fy = extra[0][1]["q"], extra[0][1]["fy"]
+        parts = [f"Year to date (the first {q} quarter{'s' if q > 1 else ''} of FY{fy}), as reported: "]
+        for i, (lbl, f) in enumerate(extra):
+            parts += (["; "] if i else []) + [lbl, " ", N(f)]
+        s.append(flat(*parts, " (a 12-month total is not available in the standard filing data)."))
+    elif "debtIssued" not in t and d_now and d_then and d_now["v"] > d_then["v"] * 1.1:
+        s.append(["New borrowing over the last 12 months is not available as a single figure in the standard filing "
+                  "data, although total debt rose — see the cash flow statement in the latest report."])
+    s.append(["Only the main lines of the cash flow statement are shown, so these do not add up to the change in cash."])
+    chart = {"title": "Where the cash came from (+) and went (−), last 12 months", "type": "bar", "kind": "money",
+             "allCalc": True,
+             "points": [{"x": lbl, "y": sign * f["v"], "p": f.get("p"), "calc": False, "end": ""} for lbl, f, sign in have]}
+    return [x for x in s if x], chart
+
+
+def people(fin, why, today: date):
+    w = why or {}
+    s, quotes = [], []
+    hc = w.get("headcount") or []
+    if hc:
+        now = hc[0]
+        nf = {"v": now["n"], "s": [now["source"]["accn"]], "p": now["source"]["accn"]}
+        line = ["Employees: ", {**N(nf, "shares")}, f" at the end of its fiscal year ({now['period']})"]
+        if len(hc) > 1:
+            pv = hc[1]
+            pf = {"v": pv["n"], "s": [pv["source"]["accn"]], "p": pv["source"]["accn"]}
+            ch = (now["n"] - pv["n"]) / pv["n"]
+            line += [", compared with ", N(pf, "shares"), f" a year earlier ({'up' if ch >= 0 else 'down'} ",
+                     {"n": abs(ch), "k": "pct", "p": now["source"]["accn"],
+                      "c": "Calculated: change between the two employee counts stated in the 10-Ks"}, ")"]
+        s.append(line + [". (As stated in its annual reports; usually given as an approximate number.)"])
+    qs = fin["quarterly"]
+    if qs:
+        last = qs[-1]
+        r = last["values"].get("restructuring")
+        rt = last.get("ttm", {}).get("restructuring")
+        if rt and rt["v"] > 0:
+            s.append(flat("Restructuring charges (costs of reorganising, such as severance pay and closing offices) were ",
+                          N(rt), " over the last 12 months", opt(r, f", including ", N(r), f" in {last['label']}"), "."))
+        elif r and r["v"] > 0:
+            s.append(flat(f"Restructuring charges in {last['label']} were ", N(r), "."))
+    for r8 in w.get("restructuring8k") or []:
+        quotes.append(_q(f"Restructuring announcement (8-K filed {r8['source']['filed']})", r8["quote"], r8["source"]))
+    red = w.get("reductions") or {}
+    for qt in red.get("quotes") or []:
+        quotes.append(_q("From its latest report", qt, red.get("source")))
+    if not s and not quotes:
+        return None
+    return {"id": "people", "question": "People and costs: jobs and restructuring",
+            "terms": ["restructuring", "form_8k"],
+            "sentences": s, "quotes": quotes,
+            "footnote": ("Any savings or cost figures inside the quotes are the company's own estimates." if quotes else None)}
+
+
+def where(why):
+    p = (why or {}).get("properties")
+    if not p or not p.get("current"):
+        return None
+    out = {"id": "where", "question": "Where does it operate?", "terms": ["form_10k"], "sentences": [],
+           "intro": "Offices and facilities, quoted from Item 2 (Properties) of its latest annual report:",
+           "quotes": [_q("", " ".join(p["current"][:4]), p["source"])]}
+    if p.get("previous"):
+        out["changes"] = {"added": p.get("added", []), "removed": p.get("removed", []),
+                          "src": p["source"], "prevSrc": p["previous"]["source"]}
+    return out
+
+
+def build_story(fin: dict, kind: str, filings: list[dict], today: date, quotes: dict | None = None,
+                why: dict | None = None) -> dict:
+    if not fin["quarterly"]:
+        return {"sections": []}
+    last = fin["quarterly"][-1]
+    why = why or {}
+    money_sec = lending(fin) if kind == "bank" else cash(fin)
+    if kind != "bank":
+        wc, chart = where_cash(fin)
+        if wc:
+            money_sec["whereCash"] = {"sentences": wc, "chart": chart}
+    sections = [growing(fin), sells(fin, why), profitable(fin, kind, why), explain(why), money_sec,
+                owes(fin, kind, why), shares(fin, why), people(fin, why, today), where(why),
+                recent(filings, today, quotes)]
+    sections = [x for x in sections if x]
+    return {"latest": {"label": last["label"], "start": last["start"], "end": last["end"]},
+            "sections": sections}

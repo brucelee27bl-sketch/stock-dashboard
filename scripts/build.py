@@ -1,0 +1,218 @@
+"""Daily build: fetch SEC data -> extract -> derive -> validate -> write docs/data/.
+
+Usage:
+  py -m scripts.build             # fetch fresh data from SEC, then build
+  py -m scripts.build --offline   # rebuild from the cached files in data/raw/
+
+Each company is checked on its own. A company whose data fails a check keeps its previously
+published data (marked "not updated"); the others still update. Exit code 1 if any company failed.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from datetime import date, datetime, timedelta, timezone
+
+from scripts import fetch_raw
+from scripts.financials import LABELS, extract
+from scripts.findings import generate, merge_history
+from scripts.describe import fetch_text, get_description
+from scripts.metrics import annual_summary, enrich, summary
+from scripts.filing_text import quotes_for
+from scripts.story import build_story
+from scripts.why import collect as collect_why
+from scripts.sec import ROOT
+from scripts.validate import check_company
+
+DOCS = ROOT / "docs" / "data"
+RAW = ROOT / "data" / "raw"
+
+ITEMS_8K = {
+    "1.01": "Entry into a material agreement", "1.02": "Termination of a material agreement",
+    "1.05": "Cybersecurity incident", "2.01": "Completion of acquisition or sale of assets",
+    "2.02": "Results of operations (earnings)", "2.03": "New debt or obligation",
+    "2.05": "Exit or restructuring costs", "2.06": "Material impairments",
+    "3.01": "Delisting notice", "3.02": "Unregistered sale of shares",
+    "4.01": "Change of auditor", "4.02": "Prior financial statements should no longer be relied upon",
+    "5.01": "Change in control", "5.02": "Director or officer change / compensation",
+    "5.03": "Bylaws or fiscal year change", "5.07": "Shareholder vote results",
+    "7.01": "Regulation FD disclosure", "8.01": "Other events", "9.01": "Financial statements and exhibits",
+}
+FORM_LABELS = {
+    "10-K": "Annual report", "10-Q": "Quarterly report", "8-K": "Current report (event)",
+    "10-K/A": "Annual report (amended)", "10-Q/A": "Quarterly report (amended)",
+    "4": "Insider trade", "144": "Proposed insider sale", "DEF 14A": "Proxy statement",
+    "SC 13G": "5%+ holder (passive)", "SC 13G/A": "5%+ holder (passive, amended)",
+    "SC 13D": "5%+ holder (active)", "SC 13D/A": "5%+ holder (active, amended)",
+    "SCHEDULE 13G": "5%+ holder (passive)", "SCHEDULE 13G/A": "5%+ holder (passive, amended)",
+    "SCHEDULE 13D": "5%+ holder (active)", "SCHEDULE 13D/A": "5%+ holder (active, amended)",
+    "S-3ASR": "Securities registration", "S-8": "Employee share plan registration",
+    "3": "Initial insider ownership", "5": "Annual insider ownership",
+}
+
+
+def filings_list(subs: dict, cik: int, limit: int = 120) -> list[dict]:
+    r = subs["filings"]["recent"]
+    out = []
+    for i in range(min(limit, len(r["form"]))):
+        accn = r["accessionNumber"][i]
+        items = [x.strip() for x in (r["items"][i] or "").split(",") if x.strip()]
+        out.append({
+            "form": r["form"][i], "formLabel": FORM_LABELS.get(r["form"][i], ""),
+            "filed": r["filingDate"][i], "reportDate": r["reportDate"][i], "accn": accn,
+            "url": (f"https://www.sec.gov/Archives/edgar/data/{cik}/{accn.replace('-', '')}/"
+                    f"{r['primaryDocument'][i]}") if r["primaryDocument"][i] else None,
+            "items": [{"code": c, "label": ITEMS_8K.get(c, "")} for c in items],
+            "description": r["primaryDocDescription"][i],
+        })
+    return out
+
+
+def company_kind(fin: dict) -> str:
+    q = fin["quarterly"]
+    return "bank" if q and "deposits" in q[-1]["values"] else "standard"
+
+
+def strip_internal(obj):
+    """Drop helper fields that the site doesn't need (keeps files smaller)."""
+    if isinstance(obj, dict):
+        return {k: strip_internal(v) for k, v in obj.items() if k != "qmatch" and not k.startswith("_")}
+    if isinstance(obj, list):
+        return [strip_internal(x) for x in obj]
+    return obj
+
+
+def build_company(ticker, meta, today, now, offline, new_since):
+    """Build one company's files. Returns (files, watch_entry, errors, warnings)."""
+    cik = meta[ticker]["cik"]
+    facts = json.loads((RAW / f"{ticker}_facts.json").read_text(encoding="utf-8"))
+    subs = json.loads((RAW / f"{ticker}_submissions.json").read_text(encoding="utf-8"))
+    fin = enrich(extract(facts))
+    kind = company_kind(fin)
+    errors, warnings = check_company(ticker, fin, kind, today)
+
+    filings = filings_list(subs, cik)
+    prev_path = DOCS / f"{ticker}.json"
+    prev = json.loads(prev_path.read_text(encoding="utf-8")) if prev_path.exists() else None
+    if prev:
+        known = {f["accn"] for f in prev.get("filings", [])}
+        for f in filings:
+            if f["accn"] not in known:
+                new_since.append({"ticker": ticker, "seen": today.isoformat(), **f})
+        # Guard against a partial or stale SEC response replacing good data.
+        pq = prev.get("quarterly", [])
+        if pq and fin["quarterly"]:
+            if len(fin["quarterly"]) < len(pq):
+                errors.append(f"{ticker}: fewer quarters than the published data ({len(fin['quarterly'])} vs {len(pq)})")
+            if fin["quarterly"][-1]["end"] < pq[-1]["end"]:
+                errors.append(f"{ticker}: latest quarter is older than the published one")
+    if errors:
+        return {}, None, errors, warnings
+
+    as_of = fin["quarterly"][-1]["label"] if fin["quarterly"] else ""
+    fpath = DOCS / "findings" / f"{ticker}.json"
+    old_find = json.loads(fpath.read_text(encoding="utf-8")) if fpath.exists() else None
+    findings = merge_history(old_find, generate(fin, kind), today.isoformat(), as_of)
+    findings["ticker"] = ticker
+
+    fetch = None if offline else fetch_text
+    about = get_description(ticker, cik, subs, fetch)
+    cutoff = (today - timedelta(days=90)).isoformat()
+    quotes = {f["accn"]: q for f in filings if f["filed"] >= cutoff and (q := quotes_for(f, fetch))}
+    cs = fin.get("coverShares") or []
+    why = collect_why(cik, subs, fin, today, fetch, cs[-1]["v"] if cs else None, kind)
+    story = build_story(fin, kind, filings, today, quotes, why)
+
+    doc = {
+        "ticker": ticker, "name": subs.get("name") or meta[ticker]["title"], "cik": cik,
+        "kind": kind, "sic": subs.get("sic"), "sicDescription": subs.get("sicDescription"),
+        "fiscalYearEnd": subs.get("fiscalYearEnd"), "weeks5253": fin["weeks5253"], "updated": now,
+        "labels": LABELS, "annual": fin["annual"], "quarterly": fin["quarterly"],
+        "coverShares": fin["coverShares"], "filings": filings, "about": about, "story": story,
+    }
+    files = {f"{ticker}.json": strip_internal(doc), f"findings/{ticker}.json": findings}
+    entry = {"ticker": ticker, "name": doc["name"], "kind": kind,
+             "sicDescription": doc["sicDescription"], "fiscalYearEnd": doc["fiscalYearEnd"],
+             "weeks5253": fin["weeks5253"], "summary": strip_internal(summary(fin)),
+             "annualSummary": strip_internal(annual_summary(fin)), "about": about,
+             "activeFindings": sum(1 for f in findings["findings"] if f["status"] == "active"),
+             "latest": story.get("latest"),
+             "note": next((s.get("notes") or [None] for s in story["sections"] if s["id"] == "profitable"), [None])[0],
+             "recent": [i for s in story["sections"] if s["id"] == "recent" for i in s["items"]
+                        if i["date"] >= (today - timedelta(days=30)).isoformat()]}
+    return files, entry, [], warnings
+
+
+def main(argv: list[str]) -> int:
+    offline = "--offline" in argv
+    if not offline:
+        fetch_raw.main()
+    meta = json.loads((RAW / "meta.json").read_text())
+    cfg = fetch_raw.load_config()
+    today = datetime.now(timezone.utc).date()
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    old_watch_path = DOCS / "watchlist.json"
+    old_watch = json.loads(old_watch_path.read_text(encoding="utf-8")) if old_watch_path.exists() else {}
+    old_entries = {c["ticker"]: c for c in old_watch.get("companies", [])}
+
+    out_files: dict = {}
+    watch, all_errors, all_warnings, new_since = [], [], [], []
+    for ticker in fetch_raw.load_tickers():
+        if ticker not in meta:
+            all_errors.append(f"{ticker}: not found in the SEC company list, or its data could not be downloaded")
+            if ticker in old_entries:  # keep showing the previous data, marked as not updated
+                watch.append({**old_entries[ticker], "stale": True})
+            continue
+        try:
+            files, entry, errors, warnings = build_company(ticker, meta, today, now, offline, new_since)
+        except Exception as e:  # unexpected data shape: keep the previous data for this company
+            files, entry, errors, warnings = {}, None, [f"{ticker}: could not be processed ({type(e).__name__}: {e})"], []
+        all_errors += errors
+        all_warnings += warnings
+        if errors:
+            if ticker in old_entries:
+                watch.append({**old_entries[ticker], "stale": True})
+            continue
+        out_files.update(files)
+        watch.append(entry)
+
+    report = {"updated": now, "errors": all_errors, "warnings": all_warnings}
+    print(json.dumps(report, indent=2, ensure_ascii=False))
+
+    # "New since last update" keeps a rolling 30 days, so occasional visitors still see it.
+    if old_watch:
+        cutoff = (today - timedelta(days=30)).isoformat()
+        have = {f["accn"] for f in new_since}
+        for f in old_watch.get("newSinceLastUpdate", []):
+            if f.get("seen", "") >= cutoff and f["accn"] not in have:
+                new_since.append(f)
+    new_since.sort(key=lambda f: (f.get("seen", ""), f["filed"]), reverse=True)
+    favs = [t for t in cfg.get("favourites", []) if any(c["ticker"] == t for c in watch)]
+    out_files["watchlist.json"] = {"updated": now, "companies": watch, "favourites": favs,
+                                   "repo": cfg.get("repo", ""), "newSinceLastUpdate": new_since,
+                                   "firstBuild": not old_watch, "warnings": all_warnings,
+                                   "notUpdated": all_errors}
+    tickers_file = RAW / "company_tickers.json"
+    if tickers_file.exists():  # the search list: every SEC-listed company
+        rows = json.loads(tickers_file.read_text(encoding="utf-8")).values()
+        out_files["tickers.json"] = [list(x) for x in sorted({(r["ticker"].upper(), r["title"]) for r in rows})]
+    written = 0
+    for name, data in out_files.items():
+        path = DOCS / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if name != "watchlist.json" and path.exists():
+            old = json.loads(path.read_text(encoding="utf-8"))
+            same = ({**old, "updated": None} == {**data, "updated": None}) if isinstance(old, dict) else old == data
+            if same:
+                continue  # nothing changed: keep the file (and its date) as is
+        path.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        written += 1
+    print(f"Wrote {written} changed file(s) to docs/data/")
+    if all_errors:
+        print("Some companies failed the checks: they keep their previous data (marked as not updated).")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
