@@ -505,13 +505,38 @@ def guidance_section(ins: dict | None):
         return {"id": "guidance", "question": "What does the company expect?", "terms": ["guidance", "form_8k"],
                 "sentences": [["Its latest earnings release (filed " + g["filed"] + ") has no separate outlook section "
                                "that could be quoted — open the release to read it."]], "quotes": [], "src": src}
-    note = None if any(ch.isdigit() for ch in g["text"]) else (
-        "The forecast figures are in a table in the release — open it to see them.")
+    has_figures = re.search(r"\$\s?[\d.,]+|\d\s?%|\d\s?(million|billion)", g["text"], re.I)
+    note = ("The forecast figures are in a table in the release — open it to see them." if not has_figures else
+            "The release continues with forecast tables — open it to see them." if g["text"].rstrip().endswith(":") else None)
     return {"id": "guidance", "question": "What does the company expect?", "terms": ["guidance", "form_8k"],
             "intro": "The company's own forecast, quoted word for word from its latest earnings press release. "
                      "This is what the company says it expects — not a fact, and it can turn out differently.",
             "quotes": [_q("Outlook (the company's own words)", g["text"], src)], "sentences": [], "footnote": note,
             "forecast": True}
+
+
+def group_trades(trades: list[dict]) -> list[dict]:
+    """One row per filing and kind of trade: a single Form 4 often reports many small fills of one sale.
+    Shares and value are added up; the price is the share-weighted average (Calculated), with the range."""
+    groups: dict = {}
+    for tr in trades:
+        k = (tr["accn"], tr["code"], tr["owner"])
+        g = groups.setdefault(k, {**tr, "shares": 0.0, "value": 0.0, "fills": 0, "prices": [], "dates": set()})
+        g["shares"] += tr["shares"] or 0
+        g["value"] += tr["value"] or 0
+        g["fills"] += 1
+        g["dates"].add(tr["date"])
+        if tr["price"]:
+            g["prices"].append(tr["price"])
+    out = []
+    for g in groups.values():
+        g["price"] = (g["value"] / g["shares"]) if g["shares"] and g["value"] else None
+        g["priceLow"], g["priceHigh"] = (min(g["prices"]), max(g["prices"])) if g["prices"] else (None, None)
+        g["date"] = max(g["dates"])
+        g["value"] = g["value"] or None
+        del g["prices"], g["dates"]
+        out.append(g)
+    return sorted(out, key=lambda g: (g["date"], g["accn"]), reverse=True)
 
 
 def insiders_section(ins: dict | None):
@@ -522,7 +547,7 @@ def insiders_section(ins: dict | None):
 
     def money(v):
         return {"n": v, "k": "money", "p": None, "c": "Calculated: sum of the trades reported on Form 4"}
-    for label, t in (("last 3 months", t3), ("last 12 months", t12)):
+    for label, t in (("last 3 months", t3), ("last 6 months", ins["totals"]["6"]), ("last 12 months", t12)):
         b, sl = t["buys"], t["sales"]
         parts = [f"In the {label}, insiders reported "]
         parts += ([f"{b['count']} open-market purchase{'s' if b['count'] != 1 else ''} worth ", money(b["value"])]
@@ -535,13 +560,16 @@ def insiders_section(ins: dict | None):
             parts += [" Of the sales, ", money(sl["plannedValue"]), " were marked on the form as made under a pre-arranged ",
                       T("plan_10b5_1", "10b5-1 trading plan"), "."]
         s.append(parts)
-    s.append(["Awards, option exercises and shares withheld for tax are listed below but not counted as buying or "
-              "selling, because they are not decisions to trade on the open market."])
+    s.append(["Awards, option or stock-unit exercises and shares withheld for tax are listed below but not counted as "
+              "buying or selling, because they are not decisions to trade on the open market. Grants of options and stock "
+              "units themselves (the second table of a Form 4) are not listed."])
     return {"id": "insiders", "question": "Are insiders buying or selling?",
             "terms": ["insider", "form_4", "plan_10b5_1", "form_144"], "sentences": s,
-            "trades": ins["trades"][:60], "proposed": ins.get("proposed", [])[:15],
+            "trades": group_trades(ins["trades"])[:60], "proposed": ins.get("proposed", [])[:15],
             "footnote": "Insiders are the company's directors, senior officers and owners of more than 10% of its shares. "
-                        "Each trade is from a Form 4 filed with the SEC; click a row to open it."}
+                        "Each row is one Form 4 filed with the SEC (a filing often reports one sale made in several "
+                        "parts: the shares are added up and the price is the average). Click the value to open the filing. "
+                        "If an insider filed a correction (Form 4/A), the corrected figures replace the original."}
 
 
 def holders_section(ins: dict | None):
@@ -550,7 +578,10 @@ def holders_section(ins: dict | None):
     return {"id": "holders", "question": "Who owns 5% or more?", "terms": ["schedule_13g", "schedule_13d"],
             "sentences": [["Investors who own more than 5% of the company's shares must report it to the SEC. "
                            "These are the latest stakes as filed (passive investors file a 13G; investors who may try to "
-                           "influence the company file a 13D)."]],
+                           "influence the company file a 13D). A joint filing lists each related holder with its own stake."]],
+            "footnote": ("A stake below 5% (including 0%) means the holder's latest filing reports it is no longer above "
+                         "5% — for example after selling, or after moving the shares to a related company that now files "
+                         "for them.") if any(h.get("belowFive") for h in ins.get("holders", [])) else None,
             "holders": ins.get("holders", []), "olderHolderFilings": ins.get("olderHolderFilings", [])}
 
 

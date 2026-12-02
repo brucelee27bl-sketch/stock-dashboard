@@ -20,9 +20,10 @@ MAX_NEW_PER_RUN = 250   # politeness cap: the rest is picked up the next day
 
 # Form 4 transaction codes in plain words (SEC Form 4 instructions)
 CODES = {
-    "P": "Open-market purchase", "S": "Open-market sale", "A": "Award / grant", "F": "Shares withheld for tax",
-    "M": "Option exercise", "C": "Conversion", "G": "Gift", "D": "Returned to the company", "J": "Other",
-    "X": "Option exercise", "W": "Inheritance", "I": "Plan transaction", "V": "Voluntary report", "E": "Expiration",
+    "P": "Open-market purchase (P)", "S": "Open-market sale (S)", "A": "Award/grant (A)", "F": "Tax withholding (F)",
+    "M": "Exercise/conversion of option or stock unit (M)", "C": "Conversion (C)", "G": "Gift (G)",
+    "D": "Returned to the company (D)", "J": "Other (J)", "X": "Option exercise (X)", "W": "Inheritance (W)",
+    "I": "Plan transaction (I)", "V": "Voluntary report (V)", "E": "Expiration (E)",
 }
 
 
@@ -64,7 +65,8 @@ def parse_form4(xml: str) -> dict:
             "security": _x("securityTitle", block),
             "planned": bool(code == "S" and planned_flag),
         })
-    return {"owner": _x("rptOwnerName", xml), "role": ", ".join(roles) or "Insider", "trades": trades}
+    return {"owner": _x("rptOwnerName", xml), "role": ", ".join(roles) or "Insider", "trades": trades,
+            "issuerCik": _num(_x("issuerCik", xml))}
 
 
 # ---- Form 144 ----------------------------------------------------------------------------------
@@ -81,32 +83,56 @@ def parse_form144(xml: str) -> dict:
 
 
 # ---- Schedules 13D / 13G (structured XML, filed since late 2024) ----------------------------------
+def _iso(d: str | None) -> str | None:
+    try:
+        return datetime.strptime(d, "%m/%d/%Y").date().isoformat() if d and "/" in d else d
+    except ValueError:
+        return d
+
+
+def _person(block: str) -> dict:
+    return {"holder": _x("reportingPersonName", block),
+            "percent": _num(_x("classPercent", block) or _x("percentOfClass", block)),
+            "shares": _num(_x("reportingPersonBeneficiallyOwnedAggregateNumberOfShares", block)
+                           or _x("aggregateAmountOwned", block) or _x("aggregateAmountBeneficiallyOwned", block)),
+            "holderType": _x("typeOfReportingPerson", block)}
+
+
 def parse_13dg(xml: str) -> dict:
-    return {"holder": _x("reportingPersonName", xml) or _x("filerName", xml),
-            "issuer": _x("issuerName", xml),
-            "percent": _num(_x("classPercent", xml) or _x("percentOfClass", xml)),
-            "shares": _num(_x("aggregateAmountOwned", xml) or _x("aggregateAmountBeneficiallyOwned", xml)
-                           or _x("reportingPersonBeneficiallyOwnedAggregateNumberOfShares", xml)),
-            "eventDate": _x("eventDateRequiresFilingThisStatement", xml) or _x("dateOfEvent", xml),
-            "holderType": _x("typeOfReportingPerson", xml)}
+    """Every reporting person (joint filings list several, each with its own stake)."""
+    blocks = re.findall(r"<(?:\w+:)?coverPageHeaderReportingPersonDetails>(.*?)</(?:\w+:)?coverPageHeaderReportingPersonDetails>", xml, re.S)
+    persons = [_person(b) for b in blocks] or [_person(xml)]
+    persons = [x for x in persons if x["holder"]] or [{**_person(xml), "holder": _x("filerName", xml)}]
+    return {"persons": persons, "issuer": _x("issuerName", xml), "issuerCik": _num(_x("issuerCik", xml) or _x("issuerCIK", xml)),
+            "eventDate": _iso(_x("eventDateRequiresFilingThisStatement", xml) or _x("dateOfEvent", xml))}
 
 
 # ---- Guidance: the "Outlook" section of the latest earnings release (8-K Item 2.02, exhibit 99.1) ---------
-HEADING = re.compile(r"\b(outlook|guidance)\b", re.I)  # in a short heading line (any wording around it)
+HEADING = re.compile(r"\b(outlook|guidance|expectations?)\b", re.I)  # in a short heading line (any wording around it)
+FIGURE = re.compile(r"\$\s?[\d.,]+|\d+(\.\d+)?\s?%|\d[\d,.]*\s?(million|billion)", re.I)
 
 
-def outlook_text(paras: list[str], max_chars: int = 1200) -> str | None:
+def outlook_text(paras: list[str], max_chars: int = 2200) -> str | None:
     """Paragraphs under an 'Outlook' / 'Guidance' heading, until the next heading. Page numbers are skipped."""
     candidates = []
     for i, p in enumerate(paras):
         if len(p) < 80 and HEADING.search(p) and not p.rstrip().endswith("."):
             out = []
-            for q in paras[i + 1:i + 30]:
+            seg = paras[i + 1:i + 60]
+            for j, q in enumerate(seg):
                 if re.fullmatch(r"\d{1,3}", q.strip()):
                     continue  # page number
-                if (out and len(q) < 60 and not q.rstrip().endswith((".", ";", ":", ","))
-                        and not q.lstrip().startswith(("•", "-", "–")) and not any(ch.isdigit() for ch in q)):
-                    break  # next heading (short lines WITH figures are rows of a forecast table, so they are kept)
+                is_short_text = (len(q) < 60 and not q.rstrip().endswith((".", ";", ":", ","))
+                                 and not q.lstrip().startswith(("•", "-", "–")) and not FIGURE.search(q))
+                # A short line ends the section (next heading) unless it is a label of the forecast TABLE:
+                # then the next line is a short row with a figure (not a sentence).
+                # (skip page numbers and further short column labels such as "Updated" / "Prior")
+                nxt = next((x.strip() for x in seg[j + 1:j + 5] if not re.fullmatch(r"\d{1,3}", x.strip())
+                            and not (len(x) < 25 and not FIGURE.search(x) and not x.rstrip().endswith("."))), "")
+                table_label = (len(nxt) < 90 and FIGURE.search(nxt) and not nxt.endswith(".")
+                               and not HEADING.search(q))
+                if out and is_short_text and not table_label:
+                    break
                 out.append(q.strip())
                 if sum(len(x) for x in out) > max_chars:
                     break
@@ -115,7 +141,7 @@ def outlook_text(paras: list[str], max_chars: int = 1200) -> str | None:
                 continue
             if len(text) > max_chars:
                 cut = " ".join(split_sentences(text[:max_chars])[:-1]) or text[:max_chars]
-                text = cut.rstrip() + " …"
+                text = cut.rstrip() + " … (the outlook continues in the release)"
             candidates.append(text)
     # the heading actually followed by forecast figures (not a headline that only mentions the outlook)
     # the section that actually talks about the outlook (not a headline line followed by the press release intro)
@@ -150,19 +176,38 @@ def collect(ticker: str, cik: int, subs: dict, today: date, fetch, company_name:
             continue
         new += 1
         if f["form"].startswith("4"):
-            parsed[f["accn"]] = {"form": "4", **parse_form4(xml)}
+            parsed[f["accn"]] = {"form": f["form"], **parse_form4(xml)}
         elif f["form"] == "144":
             parsed[f["accn"]] = {"form": "144", **parse_form144(xml)}
         else:
             parsed[f["accn"]] = {"form": f["form"], **parse_13dg(xml)}
     meta = {f["accn"]: f for f in fl}
 
+    # keep the store small: drop parsed filings older than about 3 years
+    for a in [a for a in parsed if a in meta and meta[a]["filed"] < since3y]:
+        parsed.pop(a)
+    own_cik = int(cik)
+
     # --- insider trades (last 12 months) ---
+    # A corrected filing (4/A) replaces the original: for each owner and trade date, only the latest-filed
+    # filing's trades are kept, so nothing is counted twice.
+    latest_for: dict = {}
+    for accn, p in parsed.items():
+        if not str(p.get("form", "")).startswith("4") or accn not in meta:
+            continue
+        if p.get("issuerCik") and int(p["issuerCik"]) != own_cik:
+            continue  # the company's own trades in ANOTHER company's shares
+        for t in p["trades"]:
+            key = (p["owner"], t.get("date"))
+            if key not in latest_for or meta[accn]["filed"] > meta[latest_for[key]]["filed"]:
+                latest_for[key] = accn
     trades = []
     for accn, p in parsed.items():
-        if p.get("form") != "4" or accn not in meta:
+        if not str(p.get("form", "")).startswith("4") or accn not in meta:
             continue
         for t in p["trades"]:
+            if latest_for.get((p["owner"], t.get("date"))) != accn:
+                continue  # replaced by a later correction
             if t.get("date") and t["date"] >= since12:
                 trades.append({**t, "owner": html.unescape(p["owner"] or ""), "role": html.unescape(p["role"] or ""),
                                "accn": accn, "filed": meta[accn]["filed"]})
@@ -194,14 +239,22 @@ def collect(ticker: str, cik: int, subs: dict, today: date, fetch, company_name:
     for a, p in sorted(parsed.items(), key=lambda kv: meta.get(kv[0], {}).get("filed", "")):
         if not p.get("form", "").startswith("SCHEDULE") or a not in meta:
             continue
-        issuer = re.sub(r"[^a-z]", "", (p.get("issuer") or "").lower())
-        if first_word and issuer and first_word not in issuer:
-            continue  # the company's own stake in another company, not a holder of this one
-        if p.get("holder"):
-            p = {**p, "holder": html.unescape(p["holder"])}
-            holders[p["holder"]] = {**p, "accn": a, "filed": meta[a]["filed"], "active": "13D" in p["form"],
-                                    "amended": p["form"].endswith("/A"),
-                                    "belowFive": p.get("percent") is not None and p["percent"] < 5}
+        if p.get("issuerCik"):
+            if int(p["issuerCik"]) != own_cik:
+                continue  # the company's own stake in another company, not a holder of this one
+        else:
+            issuer = re.sub(r"[^a-z]", "", (p.get("issuer") or "").lower())
+            if first_word and issuer and first_word not in issuer:
+                continue
+        for person in p.get("persons") or ([{"holder": p.get("holder"), "percent": p.get("percent"),
+                                              "shares": p.get("shares")}] if p.get("holder") else []):
+            name = html.unescape(person["holder"] or "")
+            if not name:
+                continue
+            holders[name] = {**person, "holder": name, "issuer": p.get("issuer"), "eventDate": _iso(p.get("eventDate")),
+                             "accn": a, "filed": meta[a]["filed"], "form": p["form"], "active": "13D" in p["form"],
+                             "amended": p["form"].endswith("/A"),
+                             "belowFive": person.get("percent") is not None and person["percent"] < 5}
     big = sorted(holders.values(), key=lambda h: (h.get("belowFive", False), -(h.get("percent") or 0)))
     older = [{"form": f["form"], "filed": f["filed"], "accn": f["accn"], "url": src(f, cik)["url"]}
              for f in fl if f["form"] in ("SC 13G", "SC 13G/A", "SC 13D", "SC 13D/A") and f["filed"] >= since3y][:12]

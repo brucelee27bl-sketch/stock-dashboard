@@ -234,3 +234,16 @@ span.dir.flat { color: var(--text-2); }
 .trades-wrap { max-height: 520px; overflow-y: auto; }
 
 .trades-wrap td:nth-child(2), .trades-wrap td:nth-child(3), .trades-wrap th:nth-child(2), .trades-wrap th:nth-child(3) { text-align: left; }
+
+/* phones: insider and holder tables become stacked cards (label on the left, value on the right) */
+@media (max-width: 640px) {
+  .stack { max-height: none; overflow: visible; border: 0; }
+  .stack table, .stack tbody, .stack tr, .stack td { display: block; width: 100%; }
+  .stack thead { display: none; }
+  .stack tr { border: 1px solid var(--border); border-radius: 10px; margin: 0 0 10px; padding: 6px 10px; }
+  .stack table { min-width: 0 !important; width: 100% !important; table-layout: auto; }
+  .stack td { position: relative; text-align: right !important; border: 0; padding: 4px 0 4px 6.5em; white-space: normal !important;
+              overflow-wrap: anywhere; min-height: 1.6em; }
+  .stack td::before { content: attr(data-l); position: absolute; left: 0; top: 4px; color: var(--text-3); font-weight: 600; }
+  .stack td[colspan]::before { content: none; }
+}
