@@ -194,13 +194,18 @@ def explanations(paras: list[str], refs: dict | None = None, kind: str = "standa
                          not re.search(r"\$\s?[\d.,]+|\d+(\.\d+)?%", both),
                          bool(re.search(r"\b(six|nine) months\b", both, re.I)) and not re.search(r"\bthree months\b", both, re.I),
                          not re.search(r"\b(three months|quarter)\b", both, re.I))
+                # an explanation covering "both periods" refers to the quarter AND year-to-date sentences
+                prev2 = (sents[i - 2] if prev and i >= 2 and re.search(r"\bboth periods\b|\brespectively\b|\beach period\b", s, re.I)
+                         and re.search(kw, sents[i - 2][:90], re.I) and sents[i - 2] not in used else "")
                 if best is None or score < best[0]:
-                    best = (score, prev, s)
+                    best = (score, prev, s, prev2)
         if not best:
             continue  # nothing in the filing explains this line: show nothing rather than a weaker sentence
-        _, prev, s = best
-        used.update({prev, s})
-        quote = _trim(f"{prev} {s}".strip(), 650) if len(prev) + len(s) < 650 else _trim(s, 650)
+        _, prev, s, prev2 = best
+        used.update({prev, s, prev2})
+        full = f"{prev2} {prev} {s}".strip()
+        quote = (_trim(full, 900) if len(full) < 900 else
+                 _trim(f"{prev} {s}".strip(), 650) if len(prev) + len(s) < 650 else _trim(s, 650))
         picked.append({"topic": key, "heading": heading, "quote": quote})
     return picked
 
@@ -294,6 +299,7 @@ def _num(text: str, attrs: dict) -> float | None:
 def member_label(m: str) -> str:
     name = m.split(":")[-1]
     name = re.sub(r"(Segment)?Member$", "", name)
+    name = re.sub(r"(?<=[a-z])(and|of|or)(?=[A-Z])", r" \1 ", name)  # "ServicesandOther" -> "Services and Other"
     name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", name)
     name = re.sub(r"\s+", " ", name).strip()
     return re.sub(r"\b(And|Of|The|For|To|In)\b", lambda m: m.group(1).lower(), name[:1] + name[1:]) if name else name

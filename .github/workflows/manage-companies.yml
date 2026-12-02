@@ -2,7 +2,8 @@ name: Add company / change favourites
 
 # The site's "Add" and "★" buttons open a pre-filled GitHub issue such as "add NVDA".
 # This runs ONLY for issues opened by the repository owner, updates config.json,
-# rebuilds the data, then comments on and closes the issue.
+# rebuilds the data, then replies. The reply always says what actually happened:
+# success -> the issue is closed; failure -> the issue stays open so the request is not lost.
 on:
   issues:
     types: [opened]
@@ -12,7 +13,7 @@ permissions:
   issues: write
 
 # One group per request, so quick successive requests never cancel each other.
-# Pushes are retried on top of the latest version (see "Publish").
+# Pushes are retried on top of the latest version (see "Build and publish").
 concurrency:
   group: manage-${{ github.event.issue.number }}
   cancel-in-progress: false
@@ -21,13 +22,18 @@ jobs:
   manage:
     if: github.event.issue.user.login == github.repository_owner
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Run tests (stop here if any fail)
+        run: |
+          pip install pytest
+          python -m pytest -q -p no:cacheprovider
 
       - name: Apply the request to the company list
         id: apply
@@ -44,7 +50,7 @@ jobs:
             echo "message<<$DELIM"
             echo "$MSG"
             echo "$DELIM"
-            echo "ok=$([ $CODE -eq 0 ] && echo true || echo false)"
+            if [ $CODE -eq 0 ]; then echo "ok=true"; elif [ $CODE -eq 3 ]; then echo "ok=false"; else echo "ok=retry"; fi
           } >> "$GITHUB_OUTPUT"
 
       - name: Build and publish (retried if the site changed meanwhile)
@@ -54,28 +60,44 @@ jobs:
           SEC_EMAIL: ${{ secrets.SEC_EMAIL }}
           TITLE: ${{ github.event.issue.title }}
         run: |
+          set +e
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          PUSHED=false
           for attempt in 1 2 3 4 5; do
-            python -m scripts.build || true
+            python -m scripts.build
             git add config.json docs/data
-            git diff --cached --quiet || git commit -m "Site request: $TITLE"
-            if git push; then break; fi
+            git diff --cached --quiet || git commit -q -m "Site request: $TITLE"
+            if git push; then PUSHED=true; break; fi
             echo "Someone else updated the site; starting again from the latest version (attempt $attempt)"
-            git fetch origin
-            git reset --hard "origin/${GITHUB_REF_NAME}"
-            python -m scripts.manage "$TITLE"
+            git fetch origin && git reset --hard "origin/${GITHUB_REF_NAME}"
+            if ! python -m scripts.manage "$TITLE"; then echo "Re-applying the request failed"; break; fi
             sleep $((attempt * 10))
           done
-          python -m scripts.manage --status "$TITLE" > status.txt || true
-          echo "status<<STATUS_END" >> "$GITHUB_OUTPUT"; cat status.txt >> "$GITHUB_OUTPUT"; echo "STATUS_END" >> "$GITHUB_OUTPUT"
+          if [ "$PUSHED" != "true" ]; then
+            echo "The update could not be published."
+            exit 1
+          fi
+          DELIM="STATUS_$(openssl rand -hex 8)"
+          { echo "status<<$DELIM"; python -m scripts.manage --status "$TITLE"; echo "$DELIM"; } >> "$GITHUB_OUTPUT"
 
-      - name: Reply and close
+      - name: Reply (and close only if it worked)
         if: always()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MSG: ${{ steps.apply.outputs.message }}
           STATUS: ${{ steps.publish.outputs.status }}
+          APPLY_OK: ${{ steps.apply.outputs.ok }}
+          PUBLISH: ${{ steps.publish.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ISSUE: ${{ github.event.issue.number }}
         run: |
-          gh issue comment ${{ github.event.issue.number }} --repo ${{ github.repository }} --body "$MSG $STATUS"
-          gh issue close ${{ github.event.issue.number }} --repo ${{ github.repository }}
+          if [ "$APPLY_OK" = "true" ] && [ "$PUBLISH" = "success" ]; then
+            gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$MSG $STATUS"
+            gh issue close "$ISSUE" --repo "$GITHUB_REPOSITORY"
+          elif [ "$APPLY_OK" = "false" ]; then
+            gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "Nothing was changed: $MSG"
+            gh issue close "$ISSUE" --repo "$GITHUB_REPOSITORY"
+          else
+            gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "This request did NOT complete, so nothing on the site changed. ${MSG} The issue stays open; you can re-run it from the Actions tab (details: $RUN_URL), or close it and send the request again."
+          fi

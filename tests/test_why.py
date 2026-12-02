@@ -158,3 +158,46 @@ def test_no_company_names_in_code():
     root = Path(__file__).resolve().parent.parent
     for p in list((root / "scripts").glob("*.py")) + list((root / "docs").glob("*.js")):
         assert not _re.search(r"\b(AMD|Salesforce|SoFi|Honest Company|NVIDIA)\b", p.read_text(encoding="utf-8")), p.name
+
+
+# ---- Regression tests for the final check ------------------------------------------------------
+def test_sec_unreachable_is_not_called_a_fund(monkeypatch):
+    import tempfile
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "config.json").write_text(json.dumps({"tickers": [], "favourites": []}))
+    monkeypatch.setattr(manage, "ROOT", tmp)
+
+    def down(cik):
+        raise manage.SecUnavailable("timeout")
+    with pytest.raises(manage.SecUnavailable):   # a temporary outage is not a rejection
+        manage.apply("add NVDA", {"NVDA": {"cik_str": 1045810, "title": "NVIDIA"}}, down)
+    assert json.loads((tmp / "config.json").read_text())["tickers"] == []   # nothing changed
+    assert "stays open" in manage.SEC_DOWN
+
+
+def test_status_for_stale_company(monkeypatch):
+    import tempfile
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "docs" / "data").mkdir(parents=True)
+    (tmp / "docs" / "data" / "watchlist.json").write_text(json.dumps(
+        {"companies": [{"ticker": "AAA"}, {"ticker": "BBB", "stale": True}]}))
+    monkeypatch.setattr(manage, "ROOT", tmp)
+    assert "ready" in manage.status("add AAA")
+    assert "previous page is still shown" in manage.status("add BBB")
+    assert "not shown yet" in manage.status("add CCC")
+
+
+def test_both_periods_explanation_keeps_the_quarter_sentence():
+    paras = ["Item 2. Management's Discussion and Analysis",
+             "Other income (expense), net for the three months ended September 26, 2026 was $(902) million. "
+             "Other income (expense), net for the nine months ended September 26, 2026 was $(139) million. "
+             "The decrease in both periods was primarily driven by the change in fair value of warrant liability.",
+             "Item 3. Quantitative and Qualitative Disclosures"]
+    q = explanations(paras, {"other": [-964e6]})[0]["quote"]
+    assert "three months" in q and "nine months" in q and "both periods" in q
+
+
+def test_member_label_splits_lowercase_and():
+    from scripts.why import member_label
+    assert member_label("x:ProfessionalServicesandOtherMember") == "Professional Services and Other"
+    assert member_label("x:ClientAndGamingMember") == "Client and Gaming"

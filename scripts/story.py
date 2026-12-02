@@ -526,6 +526,17 @@ def explain(why):
             "quotes": [_q(i["heading"], i["quote"], ex["source"]) for i in items], "sentences": []}
 
 
+SHORT_TERM_TAGS = ("CommercialPaper", "ShortTermDebt")
+
+
+def _debt_label(label: str, fact: dict) -> str:
+    """Borrowing reported on a short-term / commercial-paper line is labelled as such: companies that roll
+    short-term debt over report large gross amounts in and out."""
+    if any(x in (fact.get("t") or "") for x in SHORT_TERM_TAGS):
+        return f"{label} (short-term / commercial paper, gross)"
+    return label
+
+
 def where_cash(fin):
     t = dict(fin.get("ttmYtd") or {})
     t.update(fin["quarterly"][-1].get("ttm", {}) if fin["quarterly"] else {})  # 4-quarter sums first, else year-to-date method
@@ -533,7 +544,7 @@ def where_cash(fin):
             ("Buildings and equipment", "capex", -1), ("Share buybacks", "buybacks", -1),
             ("Buying other businesses", "acquisitions", -1), ("Dividends", "dividends", -1),
             ("Debt repaid", "debtRepaid", -1)]
-    have = [(label, t[k], sign) for label, k, sign in rows if t.get(k) and t[k]["v"] != 0]
+    have = [(_debt_label(label, t[k]), t[k], sign) for label, k, sign in rows if t.get(k) and t[k]["v"] != 0]
     if len(have) < 3:
         return None, None
     ins = [h for h in have if h[2] > 0]
@@ -549,7 +560,7 @@ def where_cash(fin):
     ya = next((q for q in fin["quarterly"] if q["fy"] == last["fy"] - 1 and q["q"] == last["q"]), None)
     d_now, d_then = last["values"].get("totalDebt"), (ya or {}).get("values", {}).get("totalDebt")
     yn = fin.get("ytdNow") or {}
-    extra = [(lbl, yn[k]) for lbl, k in (("new borrowing", "debtIssued"), ("debt repaid", "debtRepaid"))
+    extra = [(_debt_label(lbl, yn[k]), yn[k]) for lbl, k in (("new borrowing", "debtIssued"), ("debt repaid", "debtRepaid"))
              if k not in t and k in yn and yn[k]["v"] > 0 and yn[k]["q"] < 4]
     if extra:
         q, fy = extra[0][1]["q"], extra[0][1]["fy"]

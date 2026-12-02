@@ -96,9 +96,9 @@ def build_company(ticker, meta, today, now, offline, new_since):
     prev = json.loads(prev_path.read_text(encoding="utf-8")) if prev_path.exists() else None
     if prev:
         known = {f["accn"] for f in prev.get("filings", [])}
-        for f in filings:
-            if f["accn"] not in known:
-                new_since.append({"ticker": ticker, "seen": today.isoformat(), **f})
+        fresh = [{"ticker": ticker, "seen": today.isoformat(), **f} for f in filings if f["accn"] not in known]
+    else:
+        fresh = []
         # Guard against a partial or stale SEC response replacing good data.
         pq = prev.get("quarterly", [])
         if pq and fin["quarterly"]:
@@ -131,6 +131,8 @@ def build_company(ticker, meta, today, now, offline, new_since):
         "coverShares": fin["coverShares"], "filings": filings, "about": about, "story": story,
     }
     files = {f"{ticker}.json": strip_internal(doc), f"findings/{ticker}.json": findings}
+    if prev:
+        new_since.extend(fresh)  # only once the whole page has been built without errors
     entry = {"ticker": ticker, "name": doc["name"], "kind": kind,
              "sicDescription": doc["sicDescription"], "fiscalYearEnd": doc["fiscalYearEnd"],
              "weeks5253": fin["weeks5253"], "summary": strip_internal(summary(fin)),

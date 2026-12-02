@@ -44,17 +44,22 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          set +e
+          DONE=false
           for attempt in 1 2 3 4 5; do
             git add docs/data
-            if git diff --cached --quiet; then echo "No changes."; break; fi
-            git commit -m "Data update $(date -u +%Y-%m-%d)"
-            if git push; then break; fi
+            if git diff --cached --quiet; then echo "No changes."; DONE=true; break; fi
+            git commit -q -m "Data update $(date -u +%Y-%m-%d)"
+            if git push; then DONE=true; break; fi
             echo "The site changed meanwhile (e.g. a company was added); rebuilding on top of it (attempt $attempt)"
-            git fetch origin
-            git reset --hard "origin/${GITHUB_REF_NAME}"
-            python -m scripts.build || true   # uses the latest company list
+            git fetch origin && git reset --hard "origin/${GITHUB_REF_NAME}"
+            python -m scripts.build   # uses the latest company list
             sleep $((attempt * 10))
           done
+          if [ "$DONE" != "true" ]; then
+            echo "The update could not be published after 5 attempts."
+            exit 1   # the job fails, so GitHub emails the owner
+          fi
 
       - name: Report companies that failed the checks
         if: steps.build.outcome == 'failure'
