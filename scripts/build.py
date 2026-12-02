@@ -22,6 +22,7 @@ from scripts.filing_text import quotes_for
 from scripts.story import build_story
 from scripts.why import collect as collect_why
 from scripts.insiders import collect as collect_insiders
+from scripts.valuation import section as valuation_section
 from scripts.sec import ROOT
 from scripts.validate import check_company
 
@@ -135,7 +136,12 @@ def build_company(ticker, meta, today, now, offline, new_since):
     except Exception as e:  # insider data is extra: a problem here must not block the company's page
         print(f"!! {ticker}: insider/holder data skipped ({type(e).__name__}: {e})")
         ins = None
-    story = build_story(fin, kind, filings, today, quotes, why, ins)
+    try:
+        val = valuation_section(facts, fin, subs, kind)
+    except Exception as e:  # extra section: never blocks the company's page
+        print(f"!! {ticker}: valuation section skipped ({type(e).__name__}: {e})")
+        val = None
+    story = build_story(fin, kind, filings, today, quotes, why, ins, val)
 
     doc = {
         "ticker": ticker, "name": subs.get("name") or meta[ticker]["title"], "cik": cik,
@@ -216,7 +222,7 @@ def main(argv: list[str]) -> int:
     for name, data in out_files.items():
         path = DOCS / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        if name != "watchlist.json" and path.exists():
+        if path.exists():
             old = json.loads(path.read_text(encoding="utf-8"))
             same = ({**old, "updated": None} == {**data, "updated": None}) if isinstance(old, dict) else old == data
             if same:

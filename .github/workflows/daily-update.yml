@@ -2,7 +2,8 @@ name: Daily data update
 
 on:
   schedule:
-    - cron: "30 6 * * *"   # every day 06:30 UTC (after SEC's overnight processing)
+    - cron: "30 6 * * *"   # main run: every day 06:30 UTC (after SEC's overnight processing)
+    - cron: "15 11-23 * * 1-5"   # weekdays, hourly 11:15-23:15 UTC = about 7am-7pm New York time (filings arrive then)
   workflow_dispatch:        # "Run workflow" button for a manual update
 
 permissions:
@@ -68,7 +69,8 @@ jobs:
           fi
 
       - name: Report companies that failed the checks
-        if: steps.build.outcome == 'failure'
+        # only the main daily run (or a manual run) reports, so a brief SEC hiccup doesn't email every hour
+        if: steps.build.outcome == 'failure' && (github.event_name != 'schedule' || github.event.schedule == '30 6 * * *')
         run: |
           echo "Some companies failed the data checks and kept their previous data. See the build step log."
           exit 1

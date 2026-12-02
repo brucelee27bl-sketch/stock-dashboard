@@ -6,7 +6,7 @@
 function numText(p) {
   if (p.k === "sharesM") return `about ${Math.round(p.n / 1e6).toLocaleString("en-US")} million`;
   if (p.k === "shares") return Math.round(p.n).toLocaleString("en-US");
-  return fmt(p.n, p.k === "pct" ? "pct" : "money");
+  return fmt(p.n, ["pct", "x", "eps"].includes(p.k) ? p.k : "money");
 }
 
 /* Render one sentence: text, linked numbers (with a tappable "Calculated" label), and glossary words. */
@@ -197,6 +197,109 @@ function holdersHTML(sec, co) {
   return (rows ? `<div class="table-wrap cmp-wrap stack"><table><thead><tr><th>Holder</th><th>Stake</th><th>Shares</th><th>As of</th><th>Type</th></tr></thead><tbody>${rows}</tbody></table></div>` : "") + older;
 }
 
+/* Yearly public float (SEC, 10-K cover) with the company's own 12-month figures to that date. */
+function floatHTML(sec, co) {
+  const h = sec.floatHistory || [];
+  const L = (p, t) => `<a class="v" href="${secIndex(co.cik, p)}" target="_blank" rel="noopener">${t}</a>`;
+  const C = `<span class="calc">Calculated</span>`;
+  const rows = h.slice().reverse().map((r) => `<tr><td data-l="Date">${esc(r.date)}${r.dateNote ? `<span class="chg" title="${esc(r.dateNote)}">date corrected ⓘ</span>` : ""}</td>
+    <td data-l="Public float">${L(r.p, esc(fmt(r.v, "money")))}<span class="chg">${esc(r.form)} filed ${esc(r.filed)}</span></td>
+    <td data-l="Revenue (12 months)">${r.revenue ? esc(fmt(r.revenue.v, "money")) : `<span class="nr">Not reported</span>`}</td>
+    <td data-l="Float ÷ revenue">${r.ps ? `${esc(fmt(r.ps, "x"))} ${C}` : "—"}</td>
+    <td data-l="Float ÷ net income">${r.pe ? `${esc(fmt(r.pe, "x"))} ${C}` : r.loss ? "Loss" : "—"}</td>
+    ${sec.bank ? "" : `<td data-l="FCF ÷ float">${r.fcfYield != null ? `${esc(fmt(r.fcfYield, "pct"))} ${C}` : "—"}</td>`}</tr>`).join("");
+  const notes = [...(sec.floatNotes || []), ...h.filter((r) => r.dateNote).map((r) => r.dateNote)];
+  return (rows ? `<h3 class="sub-q">Each year, from the company's 10-K cover (public — the same for everyone)</h3>
+    <div class="table-wrap stack"><table><thead><tr><th>Date</th><th>Public float</th><th>Revenue (12 months)</th><th>Float ÷ revenue</th><th>Float ÷ net income</th>${sec.bank ? "" : "<th>FCF ÷ float</th>"}</tr></thead><tbody>${rows}</tbody></table></div>
+    <p class="small muted">The 12-month figures are the sum of the four quarters to that date (Calculated). Because the public float leaves out insiders' shares, these multiples are lower than the usual P/E and P/S.${sec.bank ? " Free cash flow measures are not shown for banks and lenders: their cash flow mostly reflects lending activity (loans made and repaid), not the business's spare cash." : ""}</p>`
+    : `<p class="nr">The company's 10-K cover figures are not available in the SEC data.</p>`) +
+    (notes.length ? `<p class="small muted">${notes.map(esc).join(" ")}</p>` : "");
+}
+
+/* ---- Private live view: price from Finnhub with the user's OWN key, kept only in this browser. ----
+   Nothing here is sent anywhere except the request to Finnhub; nothing is saved to the public site. */
+const LIVE_KEY = "finnhubKey";
+function marketOpen(d = new Date()) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", hour: "numeric", minute: "numeric", hourCycle: "h23" })
+    .formatToParts(d).map((x) => [x.type, x.value]));
+  const m = +p.hour * 60 + +p.minute;
+  return !["Sat", "Sun"].includes(p.weekday) && m >= 570 && m < 960;  // 9:30–16:00 New York (holidays not checked)
+}
+function initLive(sec, co, root) {
+  const inp = sec.live;
+  let timer = null;
+  const askKey = () => {
+    const k = prompt("Paste your free Finnhub API key.\n\nIt is saved only in this browser on this device (not on the website, not on GitHub). Remove it any time with the 'Remove key' button.");
+    if (k && k.trim()) { localStorage.setItem(LIVE_KEY, k.trim()); draw(); }
+  };
+  const draw = async () => {
+    clearTimeout(timer);
+    const key = localStorage.getItem(LIVE_KEY);
+    if (!inp) { root.innerHTML = ""; return; }
+    if (!key) {
+      root.innerHTML = `<div class="live-box"><b>Today's price and measures — private view</b>
+        <p class="small">Prices come from a third party (Finnhub) and its free plan is for personal use only, so they are not published on this site.
+        To see them on <i>your</i> screen, add your own free Finnhub key — it stays in this browser only.</p>
+        <button class="btn" id="live-add">Add my Finnhub key</button></div>`;
+      $("#live-add", root).onclick = askKey;
+      return;
+    }
+    let q;
+    try {
+      const r = await fetch(`https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(co.ticker)}&token=${encodeURIComponent(key)}`, { cache: "no-store" });
+      if (r.status === 401 || r.status === 403) throw new Error("Finnhub did not accept the key (check it, or the free plan may not cover this)");
+      if (r.status === 429) throw new Error("Finnhub's free limit was reached — it will try again in a minute");
+      if (!r.ok) throw new Error(`Finnhub answered ${r.status}`);
+      q = await r.json();
+      if (!q || !q.c) throw new Error("Finnhub has no current price for this ticker");
+    } catch (e) {
+      root.innerHTML = `<div class="live-box"><b>Today's price — private view</b><p class="nr">${esc(e.message)}.</p>
+        <button class="btn" id="live-rm">Remove key</button> <button class="btn" id="live-add">Change key</button></div>`;
+      $("#live-rm", root).onclick = () => { localStorage.removeItem(LIVE_KEY); draw(); };
+      $("#live-add", root).onclick = askKey;
+      timer = setTimeout(draw, 60000);
+      return;
+    }
+    const price = q.c, mcap = price * inp.shares;
+    const when = q.t ? new Date(q.t * 1000).toLocaleString() : "";
+    const chg = q.pc ? (price - q.pc) / q.pc : null;
+    const C = (t) => `<span class="calc" title="${esc(t)}">Calculated</span>`;
+    const ni = inp.netIncome?.v, rev = inp.revenue?.v, fcf = inp.fcf?.v;
+    const line = (label, term, val, how) => `<tr><td data-l="Measure">${termHTML(term, label)}</td><td data-l="Value"><b>${val}</b></td><td data-l="How" style="white-space:normal" class="small muted">${how}</td></tr>`;
+    const open = marketOpen();
+    root.innerHTML = `<div class="live-box">
+      <p><b>Price: ${esc(fmt(price, "eps"))}</b>${chg != null ? ` <span class="dir ${chg >= 0 ? "up" : "down"}">${chg >= 0 ? "↑" : "↓"} ${(Math.abs(chg) * 100).toFixed(2)}% vs previous close ${esc(fmt(q.pc, "eps"))}</span>` : ""}
+        <span class="small muted"> · ${esc(when)} · ${open ? "market open — refreshes every minute" : "market closed — last price"}</span></p>
+      <p class="small third-party">Third-party price (Finnhub) — not from the company or the SEC. Shown only in this browser.</p>
+      <div class="table-wrap stack"><table><tbody>
+      ${line("Market value", "market_cap", esc(fmt(mcap, "money")) + " " + C("price × shares"), `price × ${Math.round(inp.shares).toLocaleString("en-US")} shares outstanding on ${esc(inp.sharesDate)} (<a href="${secIndex(co.cik, inp.sharesAccn)}" target="_blank" rel="noopener">filing cover</a>)`)}
+      ${line("P/E", "pe_ratio", ni > 0 ? esc(fmt(mcap / ni, "x")) + " " + C("market value ÷ net income") : "Not meaningful (loss)", `market value ÷ net income of the 12 months to ${esc(inp.quarter)} (${ni != null ? esc(fmt(ni, "money")) : "Not reported"})`)}
+      ${line("P/S", "ps_ratio", rev > 0 ? esc(fmt(mcap / rev, "x")) + " " + C("market value ÷ revenue") : "Not reported", `market value ÷ revenue of the 12 months to ${esc(inp.quarter)} (${rev != null ? esc(fmt(rev, "money")) : "Not reported"})`)}
+      ${sec.bank ? "" : line("FCF yield", "fcf_yield", fcf != null ? esc(fmt(fcf / mcap, "pct")) + " " + C("free cash flow ÷ market value") : "Not reported", `free cash flow of the 12 months to ${esc(inp.quarter)} ÷ market value`)}
+      </tbody></table></div>
+      <p class="small muted">Facts only — these numbers do not say whether the share is cheap or expensive.
+        <button class="btn" id="live-rm">Remove key from this browser</button></p></div>`;
+    $("#live-rm", root).onclick = () => { localStorage.removeItem(LIVE_KEY); draw(); };
+    if (open) timer = setTimeout(draw, 60000);
+  };
+  draw();
+}
+
+/* Keep an open page up to date: check every 5 minutes; when the site has new data, refresh in place of
+   the reader (same scroll position). Not while a pop-up is open. */
+function autoRefresh(path, updated) {
+  const y = sessionStorage.getItem("keepScroll");
+  if (y) { sessionStorage.removeItem("keepScroll"); setTimeout(() => window.scrollTo(0, +y), 400); }
+  setInterval(async () => {
+    if (document.hidden || document.querySelector("dialog[open]")) return;
+    const d = await load(path).catch(() => null);
+    if (d && d.updated && updated && d.updated !== updated) {
+      sessionStorage.setItem("keepScroll", String(window.scrollY));
+      location.reload();
+    }
+  }, 5 * 60 * 1000);
+}
+
 /* ================= HOME PAGE ================= */
 async function initHome() {
   const w = await siteInfo();
@@ -221,6 +324,7 @@ async function initHome() {
       ${w.notUpdated.map(esc).join("; ")}</div>` : ""}
     <h2>Company reports filed in the last 30 days</h2><div class="card">${newHTML}</div>`;
   $("main").innerHTML = html;
+  autoRefresh("data/watchlist.json", w.updated);
 }
 
 /* One compact row per company: favourites first, then the rest A–Z. */
@@ -278,7 +382,7 @@ const ACCENTS = {
   growing: ["--s1", "📈"], sells: ["--s5", "🛒"], profitable: ["--s7", "💰"], explain: ["--s7", "🔍"],
   cash: ["--s1", "💵"], lending: ["--s1", "🏦"], owes: ["--s4", "⚖"], shares: ["--s5", "🧩"],
   people: ["--s4", "👥"], where: ["--s7", "📍"], recent: ["--muted-acc", "🗞"],
-  guidance: ["--s7", "🧭"], insiders: ["--s5", "👤"], holders: ["--s4", "🏛"],
+  guidance: ["--s7", "🧭"], insiders: ["--s5", "👤"], holders: ["--s4", "🏛"], valuation: ["--s1", "💲"],
 };
 /* Second line in a two-line chart: validated pairs only (blue+pink, amber+blue, …). */
 const SECOND = { "--s1": "--s5", "--s4": "--s1", "--s5": "--s1", "--s7": "--s4" };
@@ -547,8 +651,9 @@ async function initStory() {
       if (sec.quotes?.length) body += sec.quotes.map(quoteHTML).join("");
       if (sec.trades) body += tradesHTML(sec, co);
       if (sec.holders || sec.olderHolderFilings) body += holdersHTML(sec, co);
+      if (sec.id === "valuation") body += `<div id="live-root"></div>` + floatHTML(sec, co);
       if (sec.changes) body += changesHTML(sec.changes);
-      if (!sents.length && !sec.quotes?.length) body += `<p class="nr">Not reported in the filing data.</p>`;
+      if (!sents.length && !sec.quotes?.length && sec.id !== "valuation") body += `<p class="nr">Not reported in the filing data.</p>`;
       if (sec.footnote) body += `<p class="small muted">${esc(sec.footnote)}</p>`;
       if (sec.chart) body += `<h3 class="chart-title">${esc(sec.chart.title)}</h3><div class="legend" id="lg-${i}"></div><div id="ch-${i}"></div>`;
       if (sec.whereCash) {
@@ -584,6 +689,10 @@ async function initStory() {
   });
   drawAll();
   window.addEventListener("resize", debounce(drawAll, 200));
+
+  const vsec = st.sections.find((s) => s.id === "valuation");
+  if (vsec && $("#live-root")) initLive(vsec, co, $("#live-root"));
+  autoRefresh(`data/${co.ticker}.json`, co.updated);
 
   const sectors = await load("data/sectors.json").catch(() => null);
   initIndustry(co, sectors);

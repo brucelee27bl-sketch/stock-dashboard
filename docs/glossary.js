@@ -15,6 +15,8 @@ const SRC = {
   ig_form4: { title: "Investor.gov: Forms 3, 4 and 5", url: "https://www.investor.gov/introduction-investing/investing-basics/glossary/forms-3-4-and-5" },
   ig_144: { title: "Investor.gov: Form 144", url: "https://www.investor.gov/introduction-investing/investing-basics/glossary/form-144" },
   ig_13dg: { title: "Investor.gov: Schedules 13D and 13G", url: "https://www.investor.gov/introduction-investing/investing-basics/glossary/schedules-13d-and-13g" },
+  sec_10k_form: { title: "SEC: Form 10-K and its instructions (PDF) — see the cover page", url: "https://www.sec.gov/files/form10-k.pdf" },
+  ig_mcap: { title: "Investor.gov: Market Capitalization", url: "https://www.investor.gov/introduction-investing/investing-basics/glossary/market-capitalization" },
   sec_10b51: { title: "SEC rule on 10b5-1 plans and the Form 4 checkbox (2022, PDF)", url: "https://www.sec.gov/files/rules/final/2022/33-11138.pdf" },
 };
 
@@ -67,6 +69,11 @@ const GLOSSARY = {
   middle_half: { t: "Middle half of companies", d: "The range between the 25th and 75th percentile: the middle 50% of companies in the industry fall inside it. A company outside this range is unusual for its industry (higher or lower) — which is a fact, not a judgement.", s: "site" },
   sic: { t: "SEC industry code (SIC)", d: "A 4-digit Standard Industrial Classification code the SEC gives each company to describe its main business. The codes are broad and some are out of date, so companies in one code can be quite different.", s: "own" },
   guidance: { t: "Guidance (company outlook)", d: "What a company says it expects for coming periods — for example next quarter's revenue range. It is the company's own forecast, not a fact, and actual results can be different.", s: "own" },
+  public_float: { t: "Public float", d: "The market value of the company's shares held by the public — everyone except insiders and other affiliates — on the last business day of its second fiscal quarter. Every 10-K states it on the cover page. It is lower than the full market value because insiders' shares are left out.", s: "sec_10k_form" },
+  market_cap: { t: "Market value (market capitalization)", d: "Share price × number of shares. It is what the stock market values the whole company at, at that moment. It changes every time the price changes.", s: "ig_mcap" },
+  pe_ratio: { t: "P/E (price-to-earnings)", d: "Market value ÷ net income over the last 12 months (the same as share price ÷ earnings per share). It says how many years of the current profit the market value equals. It is not shown when there was a loss. On its own it does not say whether a share is cheap or expensive.", s: "site" },
+  ps_ratio: { t: "P/S (price-to-sales)", d: "Market value ÷ revenue over the last 12 months. Useful when a company has no profit yet. Different industries usually have very different levels.", s: "site" },
+  fcf_yield: { t: "Free cash flow yield", d: "Free cash flow over the last 12 months ÷ market value, as a percentage. It shows how much cash the business produced compared with what the market values it at.", s: "site" },
   insider: { t: "Insider", d: "A company's directors, senior officers, and anyone owning more than 10% of its shares. They must report their trades in the company's shares to the SEC within two business days.", s: "ig_insider" },
   form_4: { t: "Form 4", d: "The SEC form an insider files to report buying, selling or receiving the company's shares (within two business days of the trade).", s: "ig_form4" },
   plan_10b5_1: { t: "10b5-1 trading plan", d: "A plan an insider sets up in advance that schedules future sales or purchases (for example a fixed number of shares each month). Trades under such a plan were decided beforehand, at a time when the insider was allowed to trade. Since 2023 the Form 4 has a box to mark them.", s: "sec_10b51" },

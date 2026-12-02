@@ -247,3 +247,6 @@ span.dir.flat { color: var(--text-2); }
   .stack td::before { content: attr(data-l); position: absolute; left: 0; top: 4px; color: var(--text-3); font-weight: 600; }
   .stack td[colspan]::before { content: none; }
 }
+
+.live-box { border: 1px dashed var(--text-3); border-radius: 10px; padding: 10px 14px; margin: 10px 0 14px; background: var(--note-bg); }
+.live-box .third-party { color: var(--text-2); font-style: italic; margin: 2px 0 8px; }

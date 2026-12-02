@@ -733,7 +733,7 @@ def where(why):
 
 
 def build_story(fin: dict, kind: str, filings: list[dict], today: date, quotes: dict | None = None,
-                why: dict | None = None, ins: dict | None = None) -> dict:
+                why: dict | None = None, ins: dict | None = None, val: dict | None = None) -> dict:
     if not fin["quarterly"]:
         return {"sections": []}
     last = fin["quarterly"][-1]
@@ -744,7 +744,7 @@ def build_story(fin: dict, kind: str, filings: list[dict], today: date, quotes: 
         if wc:
             money_sec["whereCash"] = {"sentences": wc, "chart": chart}
     sections = [growing(fin), sells(fin, why), profitable(fin, kind, why), explain(why), guidance_section(ins),
-                money_sec, owes(fin, kind, why), shares(fin, why), insiders_section(ins), holders_section(ins),
+                money_sec, owes(fin, kind, why), shares(fin, why), val, insiders_section(ins), holders_section(ins),
                 people(fin, why, today), where(why), recent(filings, today, quotes)]
     sections = [x for x in sections if x]
     return {"latest": {"label": last["label"], "start": last["start"], "end": last["end"]},
