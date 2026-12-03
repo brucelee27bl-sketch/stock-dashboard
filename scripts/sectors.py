@@ -67,11 +67,16 @@ def sic_members(sic: str, max_pages: int = 30) -> set[int]:
     return ciks
 
 
-def frame(tag: str, year: int) -> dict[int, dict]:
+def frame(tag: str, year: int, reports: set | None = None, only: set | None = None) -> dict[int, dict]:
     """{cik: {"v", "accn", "start", "end"}} for one tag and calendar year (SEC-aligned annual figures).
     Only "not found" (no company used the tag that year) is treated as empty; any other error stops the run,
-    so a temporary SEC problem can never quietly remove data and change the medians."""
+    so a temporary SEC problem can never quietly remove data and change the medians.
+    With `reports`, figures the SEC copied from another document (e.g. a proxy statement) are replaced by the
+    company's own 10-K/10-Q figure, as on the Sectors page (scripts/sector_overview.frame)."""
     import urllib.error
+    if reports is not None:
+        from scripts import sector_overview
+        return sector_overview.frame(tag, f"CY{year}", reports, only=only)
     try:
         data = get_json(f"https://data.sec.gov/api/xbrl/frames/us-gaap/{tag}/USD/CY{year}.json")
     except urllib.error.HTTPError as e:
@@ -82,7 +87,7 @@ def frame(tag: str, year: int) -> dict[int, dict]:
             for r in data.get("data", [])}
 
 
-def company_figures(years: list[int]) -> dict[int, dict[int, dict]]:
+def company_figures(years: list[int], reports: set | None = None, only: set | None = None) -> dict[int, dict[int, dict]]:
     """{year: {cik: {"revenueTags": {tag: fact}, "revenue": fact, "grossProfit": fact, …}}}.
     A company's revenue is its LARGEST figure among the revenue tags (some companies use one tag for only
     part of their revenue)."""
@@ -90,7 +95,7 @@ def company_figures(years: list[int]) -> dict[int, dict[int, dict]]:
     for y in years:
         per: dict[int, dict] = {}
         for tag in REV_TAGS:
-            for cik, f in frame(tag, y).items():
+            for cik, f in frame(tag, y, reports, only).items():
                 per.setdefault(cik, {}).setdefault("revenueTags", {})[tag] = f
         for d in per.values():
             if "RevenuesNetOfInterestExpense" in d["revenueTags"]:  # lenders: net revenue, as on the company pages
@@ -100,7 +105,7 @@ def company_figures(years: list[int]) -> dict[int, dict[int, dict]]:
                 tag, f = max(d["revenueTags"].items(), key=lambda kv: kv[1]["v"])
             d["revenue"] = {**f, "tag": tag}
         for key, tag in OTHER.items():
-            for cik, f in frame(tag, y).items():
+            for cik, f in frame(tag, y, reports, only).items():
                 per.setdefault(cik, {})[key] = f
         out[y] = per
     return out
@@ -292,6 +297,11 @@ def main(argv: list[str]) -> int:
             print(f"SIC {sic} {g['level']} {g['range']}: {len(ciks)} listed; enough data: {enough}")
             if enough:
                 break  # no need for a broader group
+    # second pass: the same figures, but only those stated in a 10-K/10-Q (the SEC sometimes keeps a proxy
+    # statement's copy, with another scale or sign), for the companies actually used above
+    from scripts.sector_overview import report_accessions
+    used = {c for lv in levels.values() for x in lv for c in x["ciks"]} | {t["cik"] for t in tracked.values()}
+    figs = company_figures(years, report_accessions(years[0], datetime.now(timezone.utc).date()), used)
     data = build(tracked, levels, figs)
     own_filing_links(data)
     old = json.loads(OUT.read_text(encoding="utf-8")) if OUT.exists() else None

@@ -35,7 +35,7 @@ jobs:
   industry:
     needs: test
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 75
     permissions:
       contents: write
     steps:
@@ -66,16 +66,19 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           cp docs/data/sectors.json /tmp/sectors.json
           cp docs/data/sector-overview.json /tmp/sector-overview.json 2>/dev/null
+          cp docs/data/finder.json /tmp/finder.json 2>/dev/null
           DONE=false
           for attempt in 1 2 3 4 5; do
             git add docs/data/sectors.json
             [ -f docs/data/sector-overview.json ] && git add docs/data/sector-overview.json
+            [ -f docs/data/finder.json ] && git add docs/data/finder.json
             if git diff --cached --quiet; then echo "No changes."; DONE=true; break; fi
             git commit -q -m "Industry data $(date -u +%Y-%m-%d)"
             if git push; then DONE=true; break; fi
             git fetch origin && git reset --hard "origin/${GITHUB_REF_NAME}"
             cp /tmp/sectors.json docs/data/sectors.json
             [ -f /tmp/sector-overview.json ] && cp /tmp/sector-overview.json docs/data/sector-overview.json
+            [ -f /tmp/finder.json ] && cp /tmp/finder.json docs/data/finder.json
             sleep $((attempt * 10))
           done
           if [ "$DONE" != "true" ]; then echo "Could not publish the industry data."; exit 1; fi

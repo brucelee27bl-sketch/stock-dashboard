@@ -42,7 +42,7 @@ function fmt(v, kind) {
   switch (kind) {
     case "eps": return (v < 0 ? "−$" : "$") + Math.abs(v).toFixed(2);
     case "shares": return shares(v);
-    case "pct": return (v * 100).toFixed(1) + "%";
+    case "pct": return (v * 100).toFixed(1).replace("-", "−") + "%";
     case "x": return v.toFixed(2) + "×";
     default: return money(v);
   }
@@ -266,7 +266,7 @@ function header(updated) {
   const h = document.createElement("header");
   h.className = "top";
   h.innerHTML = `<a class="brand" href="index.html">Stock Facts</a>
-    <nav><a href="index.html">My companies</a><a href="sectors.html">Sectors</a><a href="findings.html">Findings log</a></nav>
+    <nav><a href="index.html">My companies</a><a href="sectors.html">Sectors</a><a href="find.html">Find companies</a><a href="findings.html">Findings log</a></nav>
     <div class="search"><input id="search" type="search" autocomplete="off" placeholder="Search any US company — name or ticker"
       aria-label="Search any US-listed company by name or ticker"><div id="search-results" class="search-results" hidden></div></div>
     <span class="updated">${updated ? `Data last changed ${esc(updated)} · checked hourly on weekdays · Source: SEC EDGAR` : ""}</span>`;
@@ -413,6 +413,11 @@ async function initFindingsLog() {
   const w = await load("data/watchlist.json");
   header(w.updated);
   const all = await Promise.all(w.companies.map(async (c) => ({ c, f: await load(`data/findings/${c.ticker}.json`), co: await load(`data/${c.ticker}.json`) })));
+  // companies removed from the site: their findings history is kept
+  for (const c of w.former || []) {
+    const f = await load(`data/findings/${c.ticker}.json`).catch(() => null);
+    if (f) all.push({ c: { ...c, name: `${c.name || ""} — removed from your site on ${c.removedOn}` }, f, co: { cik: c.cik } });
+  }
   $("main").innerHTML = `<h1>Findings log</h1>
     <div class="disclaimer"><b>Automated suggestions, not facts from the filings.</b> ${esc(all[0]?.f.disclaimer || "")}
     Every finding ever generated is kept here — with the date it first appeared, when it was last confirmed, and when it stopped being true.</div>

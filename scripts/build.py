@@ -183,6 +183,50 @@ def stale_entry(entry: dict) -> dict:
     return {**entry, "sector": sector_of(sic) if sic else entry.get("sector") or sector_of(None), "stale": True}
 
 
+def remove_dropped(tickers: list[str], docs=None) -> list[str]:
+    """Delete the page data of companies no longer on the site (removed by the user), so an old page is never shown
+    as if it were current. Their findings history (docs/data/findings/) is kept, as findings are never deleted.
+    Only files that are a company page for exactly that ticker are touched."""
+    docs = docs or DOCS
+    keep = {t.upper() for t in tickers}
+    gone = []
+    for p in sorted(docs.glob("*.json")):
+        if p.stem.upper() in keep or p.stem != p.stem.upper():
+            continue
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("ticker") == p.stem and "story" in d:
+            fp = docs / "findings" / p.name
+            if fp.exists():  # keep who it was, so the findings log can still show its history
+                try:
+                    hist = json.loads(fp.read_text(encoding="utf-8"))
+                    hist.update({"name": d.get("name"), "cik": d.get("cik"), "removedOn": date.today().isoformat()})
+                    fp.write_text(json.dumps(hist, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+                except ValueError:
+                    pass
+            p.unlink()
+            (docs / "insiders" / p.name).unlink(missing_ok=True)
+            gone.append(p.stem)
+    return gone
+
+
+def former_companies(tickers: list[str], docs=None) -> list[dict]:
+    """Companies removed from the site whose findings history is kept (for the findings log)."""
+    docs = docs or DOCS
+    keep, out = {t.upper() for t in tickers}, []
+    for fp in sorted((docs / "findings").glob("*.json")):
+        try:
+            h = json.loads(fp.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        t = h.get("ticker") or fp.stem
+        if h.get("removedOn") and t not in keep:
+            out.append({"ticker": t, "name": h.get("name"), "cik": h.get("cik"), "removedOn": h["removedOn"]})
+    return out
+
+
 def main(argv: list[str]) -> int:
     offline = "--offline" in argv
     if not offline:
@@ -227,11 +271,14 @@ def main(argv: list[str]) -> int:
             if f.get("seen", "") >= cutoff and f["accn"] not in have:
                 new_since.append(f)
     new_since.sort(key=lambda f: (f.get("seen", ""), f["filed"]), reverse=True)
+    removed = remove_dropped(fetch_raw.load_tickers())
+    if removed:
+        print("Removed from the site (page data deleted, findings history kept): " + ", ".join(removed))
     favs = [t for t in cfg.get("favourites", []) if any(c["ticker"] == t for c in watch)]
     out_files["watchlist.json"] = {"updated": now, "companies": watch, "favourites": favs, "sectors": SECTORS,
                                    "repo": cfg.get("repo", ""), "newSinceLastUpdate": new_since,
                                    "firstBuild": not old_watch, "warnings": all_warnings,
-                                   "notUpdated": all_errors}
+                                   "notUpdated": all_errors, "former": former_companies(fetch_raw.load_tickers())}
     tickers_file = RAW / "company_tickers.json"
     if tickers_file.exists():  # the search list: every SEC-listed company
         rows = json.loads(tickers_file.read_text(encoding="utf-8")).values()

@@ -39,3 +39,28 @@ def test_company_that_could_not_update_keeps_its_sector(monkeypatch):
         assert build.stale_entry({"ticker": "ZZZ"}) == {"ticker": "ZZZ", "sector": "Health care", "stale": True}
         assert build.stale_entry({"ticker": "YYY"})["sector"] == OTHER
         assert build.stale_entry({"ticker": "YYY", "sector": "Energy"})["sector"] == "Energy"
+
+
+def test_removed_company_page_data_is_deleted_but_findings_kept():
+    import json
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        root = pathlib.Path(d)
+        (root / "insiders").mkdir()
+        (root / "findings").mkdir()
+        for t in ("AAA", "BBB"):
+            (root / f"{t}.json").write_text(json.dumps({"ticker": t, "story": {}, "name": t + " Inc", "cik": 9}), encoding="utf-8")
+            (root / "insiders" / f"{t}.json").write_text("{}", encoding="utf-8")
+            (root / "findings" / f"{t}.json").write_text("{}", encoding="utf-8")
+        for name in ("watchlist", "finder", "sectors"):
+            (root / f"{name}.json").write_text("{}", encoding="utf-8")
+        (root / "ZZZ.json").write_text(json.dumps({"ticker": "OTHER", "story": {}}), encoding="utf-8")
+        assert build.remove_dropped(["AAA"], root) == ["BBB"]
+        left = sorted(p.name for p in root.rglob("*.json"))
+        assert "BBB.json" in left and (root / "findings" / "BBB.json").exists()      # findings history kept
+        assert not (root / "BBB.json").exists() and not (root / "insiders" / "BBB.json").exists()
+        assert (root / "AAA.json").exists() and (root / "watchlist.json").exists() and (root / "ZZZ.json").exists()
+        hist = json.loads((root / "findings" / "BBB.json").read_text(encoding="utf-8"))
+        assert hist["name"] == "BBB Inc" and hist["cik"] == 9 and hist["removedOn"]          # who it was, for the log
+        assert [c["ticker"] for c in build.former_companies(["AAA"], root)] == ["BBB"]
+        assert build.former_companies(["AAA", "BBB"], root) == []                           # added back: not "former"

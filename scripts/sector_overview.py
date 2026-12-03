@@ -8,17 +8,24 @@ SEC ("frames" API). A company's sector comes from the SEC industry code on its f
 
 Written to docs/data/sector-overview.json by the weekly workflow. Nothing is ranked or rated; sectors keep a fixed order.
 
+Also writes docs/data/finder.json for the "Find companies" page: one row per listed company (it has a ticker in the
+SEC's list) with its latest calendar-year and calendar-quarter figures from the same data. The user sets the filters;
+the site never picks or scores companies.
+
 Usage: py -m scripts.sector_overview
 """
 from __future__ import annotations
 
+import gzip
 import http.client
 import io
 import json
 import re
 import statistics
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 import urllib.error
 import urllib.request
 import zipfile
@@ -29,13 +36,23 @@ from scripts.sector_map import SECTORS, sector_of
 from scripts.sectors import REV_TAGS, fetch_page
 
 OUT = ROOT / "docs" / "data" / "sector-overview.json"
+FINDER = ROOT / "docs" / "data" / "finder.json"
+TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
+OCF_TAG = "NetCashProvidedByUsedInOperatingActivities"
+# first found. Company pages may also add software purchases, so their free cash flow can differ slightly.
+CAPEX_TAGS = ["PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets"]
 FSDS_PAGE = "https://www.sec.gov/data-research/sec-markets-data/financial-statement-data-sets"
 FRAMES = "https://data.sec.gov/api/xbrl/frames/us-gaap/{tag}/USD/{period}.json"
-OTHER_TAGS = {"netIncome": "NetIncomeLoss", "operatingIncome": "OperatingIncomeLoss"}
+# first tag found wins, in the same order as the company pages (scripts/financials.py)
+OTHER_TAGS = {"netIncome": ["NetIncomeLoss", "NetIncomeLossAvailableToCommonStockholdersBasic", "ProfitLoss"],
+              "operatingIncome": ["OperatingIncomeLoss"]}
 YEARS = 5              # complete calendar years shown
 MIN_COMPANIES = 10     # fewer companies than this: no median or share is shown
 BIG = {"year": 1e9, "quarter": 250e6}   # "larger companies": revenue of $1B+ a year ($250M+ a quarter)
 REPORT_FORMS = {"10-K", "10-Q", "10-K/A", "10-Q/A", "10-KT", "10-QT"}
+# Forms whose figures are accepted as the company's own reported figures: also the annual reports of foreign
+# companies (20-F, 40-F), which the industry comparison counts. Proxy statements, registration statements etc. are not.
+FIGURE_FORMS = REPORT_FORMS | {"20-F", "20-F/A", "40-F", "40-F/A"}
 ALL = "All sectors"
 
 
@@ -67,6 +84,22 @@ class RangeFile(io.RawIOBase):
             except (OSError, ValueError, http.client.HTTPException) as e:
                 code = getattr(e, "code", None)
                 # 403 is also how the SEC says "too many requests"
+                if attempt < retries and (code is None or code in (403, 429, 500, 502, 503, 504)):
+                    time.sleep(2 ** attempt)
+                    continue
+                raise
+        raise RuntimeError("unreachable")
+
+    @staticmethod
+    def _fetch_all(url: str, retries: int = 4) -> bytes:
+        """A whole (small) file, politely, with retries."""
+        for attempt in range(retries + 1):
+            time.sleep(0.15)
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": user_agent()}), timeout=120) as r:
+                    return r.read()
+            except (OSError, ValueError, http.client.HTTPException) as e:
+                code = getattr(e, "code", None)
                 if attempt < retries and (code is None or code in (403, 429, 500, 502, 503, 504)):
                     time.sleep(2 ** attempt)
                     continue
@@ -113,15 +146,21 @@ class RangeFile(io.RawIOBase):
         return len(data)
 
 
-def parse_sub(text: str) -> dict[int, tuple[str, str]]:
-    """{cik: (filed date, SIC)} from a data set's company list (sub.txt), reports only (10-K / 10-Q)."""
+def parse_sub(text: str, reports: set | None = None) -> dict[int, tuple[str, str]]:
+    """{cik: (filed date, SIC)} from a data set's company list (sub.txt), reports only (10-K / 10-Q).
+    The accession numbers of those reports are added to `reports` when given."""
     lines = text.splitlines()
     head = lines[0].split("\t")
     ci, si, fi, fo = (head.index(k) for k in ("cik", "sic", "filed", "form"))
+    ai = head.index("adsh") if "adsh" in head else None
     out: dict[int, tuple[str, str]] = {}
     for line in lines[1:]:
         r = line.split("\t")
-        if len(r) <= max(ci, si, fi, fo) or r[fo] not in REPORT_FORMS or not r[si].strip():
+        if len(r) <= max(ci, si, fi, fo) or r[fo] not in REPORT_FORMS:
+            continue
+        if reports is not None and ai is not None:
+            reports.add(r[ai])
+        if not r[si].strip():
             continue
         cik = int(r[ci])
         if cik not in out or r[fi] > out[cik][0]:
@@ -135,44 +174,144 @@ def quarter_files(page: str, first_year: int) -> list[str]:
     return [("https://www.sec.gov" + u if u.startswith("/") else u) for u, y, _ in urls if int(y) >= first_year]
 
 
-def company_sics(first_year: int, fetch=None) -> dict[int, str]:
-    """{cik: SIC}: the industry code on each company's latest report (10-K / 10-Q) since first_year."""
+def company_sics(first_year: int, fetch=None) -> tuple[dict[int, str], set[str]]:
+    """({cik: SIC}, report accession numbers): the industry code on each company's latest report (10-K / 10-Q)
+    since first_year, and every such report's accession number (used to check where each figure comes from)."""
     seen: dict[int, tuple[str, str]] = {}
+    reports: set[str] = set()
     for url in quarter_files(fetch_page(FSDS_PAGE), first_year):
         with zipfile.ZipFile(RangeFile(url, fetch)) as z:
-            for cik, v in parse_sub(z.read("sub.txt").decode("utf-8", "replace")).items():
+            for cik, v in parse_sub(z.read("sub.txt").decode("utf-8", "replace"), reports).items():
                 if cik not in seen or v[0] > seen[cik][0]:
                     seen[cik] = v
-    return {cik: sic for cik, (_, sic) in seen.items()}
+    return {cik: sic for cik, (_, sic) in seen.items()}, reports
+
+
+FORM_INDEX = "https://www.sec.gov/Archives/edgar/full-index/{y}/QTR{q}/form.gz"
+
+
+def parse_form_index(text: str) -> set[str]:
+    """Accession numbers of reports (FIGURE_FORMS: 10-K, 10-Q, 20-F, 40-F …) in one EDGAR quarterly form index."""
+    out = set()
+    for line in text.splitlines():
+        form = line[:17].strip()
+        if form in FIGURE_FORMS:
+            m = re.search(r"(\d{10}-\d{2}-\d{6})\.txt\s*$", line)
+            if m:
+                out.add(m.group(1))
+    return out
+
+
+def report_accessions(first_year: int, today: date, fetch=None) -> set[str]:
+    """Every 10-K / 10-Q filed from first_year to today (EDGAR's quarterly form indexes, about 3 MB each)."""
+    out: set[str] = set()
+    for y in range(first_year, today.year + 1):
+        for q in range(1, 5):
+            if (y, q) > (today.year, (today.month - 1) // 3 + 1):
+                break
+            url = FORM_INDEX.format(y=y, q=q)
+            body = (fetch or (lambda u: RangeFile._fetch_all(u)))(url)
+            out |= parse_form_index(gzip.decompress(body).decode("latin-1"))
+    return out
 
 
 # ---- figures ------------------------------------------------------------------------------------
-def frame(tag: str, period: str) -> dict[int, dict]:
-    """{cik: {"v", "accn"}} for one tag and SEC calendar period ("CY2025" or "CY2026Q3"); "not found" = empty.
-    Any other error stops the run, so a temporary SEC problem never quietly removes companies."""
+CONCEPT = "https://data.sec.gov/api/xbrl/companyconcept/CIK{cik:010d}/us-gaap/{tag}.json"
+_concepts: dict[tuple[int, str], list] = {}
+STATS = {"replaced": 0, "dropped": 0}
+
+
+def _days(a: str, b: str) -> int:
+    return abs((date.fromisoformat(a) - date.fromisoformat(b)).days)
+
+
+_slot_lock = threading.Lock()
+_next_slot = [0.0]
+PARALLEL = 4            # lookups at the same time
+SPACING = 0.13          # at least this many seconds between request starts (under the SEC's 10 per second)
+
+
+def _load_concept(cik: int, tag: str, get=None) -> None:
+    """Fetch one company's figures for one tag into the cache, keeping to the SEC's request rate across threads."""
+    if (cik, tag) in _concepts:
+        return
+    with _slot_lock:
+        now = time.monotonic()
+        start = max(now, _next_slot[0])
+        _next_slot[0] = start + SPACING
+    time.sleep(max(0.0, start - now))
     try:
-        data = get_json(FRAMES.format(tag=tag, period=period))
+        data = (get or get_json)(CONCEPT.format(cik=cik, tag=tag))
+        _concepts[(cik, tag)] = data.get("units", {}).get("USD", [])
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        _concepts[(cik, tag)] = []
+    if len(_concepts) % 250 == 0:
+        print(f"  checking figures in the companies' own reports: {len(_concepts)} looked up so far", flush=True)
+
+
+def report_value(cik: int, tag: str, start: str, end: str, reports: set[str], get=None) -> dict | None:
+    """The figure for this period as stated in the company's own 10-K / 10-Q (the latest such report), from its
+    SEC data for this one tag. None if no report states it."""
+    key = (cik, tag)
+    _load_concept(cik, tag, get)
+    hits = [f for f in _concepts[key] if f.get("start") and (f.get("form") in FIGURE_FORMS or f.get("accn") in reports)
+            and _days(f["start"], start) <= 3 and _days(f["end"], end) <= 3]
+    if not hits:
+        return None
+    f = max(hits, key=lambda f: f.get("filed", ""))
+    return {"v": f["val"], "accn": f["accn"], "start": f["start"], "end": f["end"]}
+
+
+def frame(tag: str, period: str, reports: set[str] | None = None, get=None, only: set[int] | None = None) -> dict[int, dict]:
+    """{cik: {"v", "accn", "start", "end"}} for one tag and SEC calendar period ("CY2025" or "CY2026Q3");
+    "not found" = empty. Any other error stops the run, so a temporary SEC problem never quietly removes companies.
+    The SEC keeps the most recently filed copy of each figure, which is sometimes a proxy statement's (rounded,
+    in other units, or different): with `reports` given, such a figure is replaced by the one in the company's own
+    10-K / 10-Q, or left out when no report states it. `only`: the companies that are used at all (others are skipped,
+    so no time is spent checking their figures)."""
+    try:
+        data = (get or get_json)(FRAMES.format(tag=tag, period=period))
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return {}
         raise
-    return {int(r["cik"]): {"v": r["val"], "accn": r["accn"]} for r in data.get("data", [])}
+    rows = [r for r in data.get("data", []) if only is None or int(r["cik"]) in only]
+    if reports is not None:  # look up the companies' own report figures first, a few at a time
+        need = {int(r["cik"]) for r in rows if r["accn"] not in reports and r.get("start") and r.get("end")}
+        pool = ThreadPoolExecutor(PARALLEL)
+        try:
+            list(pool.map(lambda c: _load_concept(c, tag, get), sorted(need)))
+        finally:  # on an error, do not wait for the lookups still queued: stop now (last week's files are kept)
+            pool.shutdown(wait=True, cancel_futures=True)
+    out = {}
+    for r in rows:
+        cik, f = int(r["cik"]), {"v": r["val"], "accn": r["accn"], "start": r.get("start"), "end": r.get("end")}
+        if reports is not None and f["accn"] not in reports:
+            f = report_value(cik, tag, f["start"], f["end"], reports, get) if f["start"] and f["end"] else None
+            STATS["replaced" if f else "dropped"] += 1
+            if not f:
+                continue
+        out[cik] = f
+    return out
 
 
-def period_figures(period: str) -> dict[int, dict]:
+def period_figures(period: str, reports: set[str] | None = None, only: set[int] | None = None) -> dict[int, dict]:
     """{cik: {"revenueTags": {tag: fact}, "revenue": fact + tag, "netIncome": fact, "operatingIncome": fact}}.
     Revenue: the company's largest figure among the revenue tags (lenders: net revenue), as on the industry pages."""
     per: dict[int, dict] = {}
     for tag in REV_TAGS:
-        for cik, f in frame(tag, period).items():
+        for cik, f in frame(tag, period, reports, only=only).items():
             per.setdefault(cik, {}).setdefault("revenueTags", {})[tag] = f
     for d in per.values():
         tags = d["revenueTags"]
         tag = "RevenuesNetOfInterestExpense" if "RevenuesNetOfInterestExpense" in tags else max(tags, key=lambda t: tags[t]["v"])
         d["revenue"] = {**tags[tag], "tag": tag}
-    for key, tag in OTHER_TAGS.items():
-        for cik, f in frame(tag, period).items():
-            per.setdefault(cik, {})[key] = f
+    for key, tags in OTHER_TAGS.items():
+        for tag in reversed(tags):  # earlier tags in the list win
+            for cik, f in frame(tag, period, reports, only=only).items():
+                per.setdefault(cik, {})[key] = {**f, "tag": tag}
     return per
 
 
@@ -282,22 +421,103 @@ def problems(new: dict, old: dict | None, max_drop: float = 0.2) -> list[str]:
     return out
 
 
-def build(today: date, sics=None, figures=None) -> dict:
+# ---- "Find companies" rows -----------------------------------------------------------------------
+FINDER_COLS = ["ticker", "name", "cik", "sector", "revenue", "revGrowth", "netMargin", "operatingMargin", "profit", "fcf",
+               "yearsUp", "qRevenue", "qRevGrowth", "qNetMargin", "accn", "qAccn", "fcfAccn",
+               "start", "end", "qStart", "qEnd", "niTag", "yearsUpAtLeast", "niAccn"]
+NI_TAG_CODES = {"NetIncomeLoss": "", "NetIncomeLossAvailableToCommonStockholdersBasic": "common", "ProfitLoss": "all"}
+
+
+def years_up(figs: dict, years: list[dict], cik: int) -> tuple[int | None, bool]:
+    """(How many calendar years in a row, up to the latest, revenue was higher than the year before; whether the count
+    stopped only because an earlier year has no figure, so it is "at least" that many). None when the latest year's
+    change is unknown."""
+    n = 0
+    for p in years:  # newest first
+        m = measures(figs[p["id"]].get(cik, {}), figs[p["compare"]].get(cik))
+        if not m or "revGrowth" not in m:
+            return (n, True) if n else (None, False)
+        if m["revGrowth"] <= 0:
+            return n, False
+        n += 1
+    return n, False
+
+
+def finder_rows(figs: dict, periods: list[dict], sics: dict[int, str], tickers: dict[int, tuple[str, str]],
+                cash: dict[str, dict[int, dict]]) -> list[list]:
+    """One row per listed company with figures for the latest complete calendar year (FINDER_COLS order).
+    Free cash flow (operating cash flow − capital expenditures, CAPEX_TAGS) only when both are reported, and not for banks,
+    insurers and other finance companies, whose cash flow mostly reflects lending and deposits."""
+    q = next(p for p in periods if p["kind"] == "quarter")
+    years = [p for p in periods if p["kind"] == "year"]
+    y = years[0]
+    r4 = lambda v: None if v is None else round(v, 4)
+    rows = []
+    for cik, (ticker, name) in sorted(tickers.items(), key=lambda kv: kv[1][0]):
+        if cik not in sics:
+            continue
+        cur = figs[y["id"]].get(cik, {})
+        m = measures(cur, figs[y["compare"]].get(cik))
+        if not m:
+            continue
+        sector = sector_of(sics[cik])
+        qm = measures(figs[q["id"]].get(cik, {}), figs[q["compare"]].get(cik)) or {}
+        ocf, capex = cash["ocf"].get(cik), cash["capex"].get(cik)
+        fcf = ocf["v"] - capex["v"] if ocf and capex and sector != "Banks, insurance & finance" else None
+        up, at_least = years_up(figs, years, cik)
+        qrev = figs[q["id"]].get(cik, {}).get("revenue") or {}
+        rows.append([ticker, name, cik, sector, m["revenue"], r4(m.get("revGrowth")), r4(m.get("netMargin")),
+                     r4(m.get("operatingMargin")), m.get("profit"), fcf, up,
+                     qm.get("revenue"), r4(qm.get("revGrowth")), r4(qm.get("netMargin")),
+                     cur["revenue"]["accn"], qrev.get("accn") if qm else None, ocf["accn"] if fcf is not None else None,
+                     cur["revenue"].get("start"), cur["revenue"].get("end"), qrev.get("start") if qm else None,
+                     qrev.get("end") if qm else None, NI_TAG_CODES.get((cur.get("netIncome") or {}).get("tag"), ""), at_least,
+                     (cur.get("netIncome") or {}).get("accn")])
+    return rows
+
+
+def listed_companies() -> dict[int, tuple[str, str]]:
+    """{cik: (ticker, name)} from the SEC's ticker list. A company with several tickers keeps the first ordinary
+    one: tickers with a suffix such as "-PA" (usually preferred shares or warrants) only when there is no other."""
+    out: dict[int, tuple[str, str]] = {}
+    for r in get_json(TICKERS_URL).values():
+        cik, t = int(r["cik_str"]), str(r["ticker"]).upper()
+        if cik not in out or ("-" in out[cik][0] and "-" not in t):
+            out[cik] = (t, r["title"])
+    return out
+
+
+def build(today: date, sics=None, figures=None, with_finder: bool = False):
     periods = choose_periods(today)
     first = min(int(p["compare"][2:6]) for p in periods)
-    sics = sics if sics is not None else company_sics(first)
+    reports = None
+    if sics is None:
+        sics, reports = company_sics(first)
+        reports |= report_accessions(first, today)
     need = sorted({p["id"] for p in periods} | {p["compare"] for p in periods})
-    figs = {pid: (figures or period_figures)(pid) for pid in need}
+    used = set(sics)
+    figs = {pid: (figures(pid) if figures else period_figures(pid, reports, used)) for pid in need}
     data = aggregate(figs, periods, sics)
-    return {"updated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), "sectors": [ALL, *SECTORS],
+    finder = None
+    if with_finder:
+        year = next(p for p in periods if p["kind"] == "year")
+        capex: dict[int, dict] = {}
+        for tag in reversed(CAPEX_TAGS):  # earlier tags in the list win
+            capex.update(frame(tag, year["id"], reports, only=used))
+        cash = {"ocf": frame(OCF_TAG, year["id"], reports, only=used), "capex": capex}
+        finder = {"updated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), "cols": FINDER_COLS,
+                  "year": year, "quarter": periods[0], "sectors": SECTORS,
+                  "rows": finder_rows(figs, periods, sics, listed_companies(), cash)}
+    overview = {"updated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), "sectors": [ALL, *SECTORS],
             "periods": periods, "minCompanies": MIN_COMPANIES, "big": BIG, "data": data,
             "sources": {"industryCodes": FSDS_PAGE, "figures": "https://www.sec.gov/search-filings/edgar-application-programming-interfaces",
                         "example": FRAMES.format(tag="NetIncomeLoss", period=periods[0]["id"])},
             "companiesWithCode": len(sics)}
+    return (overview, finder) if with_finder else overview
 
 
 def main(argv: list[str]) -> int:
-    new = build(datetime.now(timezone.utc).date())
+    new, finder = build(datetime.now(timezone.utc).date(), with_finder=True)
     old = json.loads(OUT.read_text(encoding="utf-8")) if OUT.exists() else None
     bad = problems(new, old)
     if bad:
@@ -307,6 +527,15 @@ def main(argv: list[str]) -> int:
             print("  ", x)
         return 1
     OUT.write_text(json.dumps(new, separators=(",", ":")), encoding="utf-8")
+    old_rows = len(json.loads(FINDER.read_text(encoding="utf-8")).get("rows", [])) if FINDER.exists() else 0
+    if old_rows >= 500 and len(finder["rows"]) < old_rows * 0.8:
+        print(f"::warning::Find companies not updated: {old_rows} → {len(finder['rows'])} companies (likely missing SEC data); "
+              "last week's list is kept.")
+        return 1
+    FINDER.write_text(json.dumps(finder, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
+    print(f"Wrote {FINDER.name}: {len(finder['rows'])} listed companies")
+    print(f"Figures whose SEC copy was not from a 10-K/10-Q: {STATS['replaced']} replaced by the report's figure, "
+          f"{STATS['dropped']} left out (no report states them)")
     print(f"Wrote {OUT.name}: {new['companiesWithCode']} companies with an industry code; periods "
           + ", ".join(p["label"] for p in new["periods"]))
     return 0

@@ -60,7 +60,7 @@ def get_json(url: str, retries: int = 4) -> dict:
                     body = gzip.decompress(body)
                 return json.loads(body)
         except urllib.error.HTTPError as err:
-            if err.code in (429, 500, 502, 503, 504) and attempt < retries:
+            if err.code in (403, 429, 500, 502, 503, 504) and attempt < retries:  # 403 can be the SEC's rate limit
                 time.sleep(2 ** attempt)
                 continue
             raise

@@ -129,6 +129,12 @@ function starHTML(t) {
   return url ? `<a class="star${fav ? " on" : ""}" href="${esc(url)}" target="_blank" rel="noopener"
     title="${fav ? "Remove from favourites" : "Add to favourites"} — opens a pre-filled GitHub request; press Submit and the site updates in about 5 minutes">${fav ? "★ Favourite" : "☆ Add to favourites"}</a>` : "";
 }
+/* "Remove from my site": the same pre-filled GitHub request as "Add" ("remove NVDA"); pressing Submit there confirms it. */
+function removeHTML(t) {
+  const url = requestURL(`remove ${t}`);
+  return url ? `<a class="star remove" href="${esc(url)}" target="_blank" rel="noopener"
+    title="Opens a pre-filled GitHub request — press Submit to remove ${esc(t)} from your site (about 5 minutes). Nothing changes if you do not submit it.">✕ Remove from my site</a>` : "";
+}
 function initSearch() {
   const input = document.getElementById("search"), box = document.getElementById("search-results");
   if (!input) return;
@@ -149,7 +155,7 @@ function initSearch() {
       .sort((a, b) => a[0] - b[0] || a[1][0].length - b[1][0].length).slice(0, 10).map(([, r]) => r);
     box.innerHTML = hits.length ? hits.map(([t, n]) => {
       const add = requestURL(`add ${t}`);
-      const action = onSite(t) ? `<a class="btn btn-info" href="company.html?t=${encodeURIComponent(t)}">Open</a>${starHTML(t)}`
+      const action = onSite(t) ? `<a class="btn btn-info" href="company.html?t=${encodeURIComponent(t)}">Open</a>${starHTML(t)}${removeHTML(t)}`
         : add ? `<a class="btn btn-info" href="${esc(add)}" target="_blank" rel="noopener"
             title="Opens a pre-filled GitHub request — press Submit; the company's page is ready in about 5 minutes">+ Add to my site</a>` : "";
       return `<div class="sr"><span><b>${esc(t)}</b> <span class="muted">${esc(n)}</span></span><span class="sr-act">${action}</span></div>`;
@@ -398,7 +404,7 @@ async function initHome() {
       Click any number to see the filing it comes from. Click any underlined word marked ⓘ for a simple explanation.</p>
     ${KEY_HTML}
     ${companyListHTML(cos)}
-    <p class="small muted">To add any other US-listed company, use the search box at the top. To see how whole sectors are doing, open <a href="sectors.html">Sectors</a>.</p>
+    <p class="small muted">To add any other US-listed company, use the search box at the top. To remove one, open its page and press "✕ Remove from my site". To see how whole sectors are doing, open <a href="sectors.html">Sectors</a>; to look for companies by their figures, open <a href="find.html">Find companies</a>.</p>
     ${(w.notUpdated || []).length ? `<div class="note">Not updated today (the data failed a safety check, so the previous data is shown):
       ${w.notUpdated.map(esc).join("; ")}</div>` : ""}
     <h2>Company reports filed in the last 30 days</h2><div class="card">${newHTML}</div>`;
@@ -512,6 +518,78 @@ function glanceHTML(st, co) {
   return `<section class="card glance" id="glance"><h2>At a glance</h2>
     <p class="small muted">${st.latest ? `Latest results: <b>${esc(st.latest.label)}</b> (to ${esc(st.latest.end)}). ` : ""}One line per section — click a line to go there; "↑ Top" brings you back. Every number links to its filing.</p>
     <ul class="glance-list">${rows.join("")}</ul></section>`;
+}
+
+/* Key-number tiles at the top of a company page: the latest figures with their change vs a year earlier.
+   Same figures as the sections below (linked, Calculated labels kept); a tile jumps to its section. */
+function tilesHTML(co, st) {
+  const qs = co.quarterly || [];
+  const last = qs[qs.length - 1];
+  if (!last) return "";
+  const yearAgo = qs.find((q) => q.fy === last.fy - 1 && q.q === last.q);
+  const vs = (cur, prev, kind) => {
+    if (!cur || !prev) return `<span class="muted">No year-earlier figure</span>`;
+    const a = cur.v, b = prev.v;
+    if (b > 0 && a >= 0 && Math.abs(a / b - 1) <= 5) return `${pct(a / b - 1)} <span class="muted">vs a year earlier</span>`;
+    return `<span class="muted">A year earlier: ${esc(fmt(b, kind))}</span>`;
+  };
+  const has = (id) => st.sections.some((s) => s.id === id);
+  const tile = (label, term, f, key, prev, kind, href, when) => `<div class="kt">
+      <a class="kt-name" href="${href}">${esc(label)}<span class="kt-go" aria-hidden="true">→</span></a>
+      <div class="kt-v">${valueHTML(f, key, co.cik)}</div>
+      <div class="kt-chg">${f ? vs(f, prev, kind) : ""}</div><div class="kt-when">${esc(when)}${term ? ` · ${termHTML(term, "what is this?")}` : ""}</div></div>`;
+  const v = last.values || {}, y = yearAgo?.values || {}, t = last.ttm || {}, ty = yearAgo?.ttm || {};
+  const tiles = [
+    tile("Revenue", "revenue", v.revenue, "revenue", y.revenue, "money", has("growing") ? "#growing" : "#all-numbers", `Quarter ${last.label}`),
+    tile("Net income", "net_income", v.netIncome, "netIncome", y.netIncome, "money", has("profitable") ? "#profitable" : "#all-numbers", `Quarter ${last.label}`),
+  ];
+  if (co.kind !== "bank" && (t.fcf || v.fcf))
+    tiles.push(tile("Free cash flow", "fcf", t.fcf, "fcf", ty.fcf, "money", has("cash") ? "#cash" : "#all-numbers", "Last 12 months"));
+  if (co.kind === "bank" && v.deposits)
+    tiles.push(tile("Deposits", "deposits", v.deposits, "deposits", y.deposits, "money", has("lending") ? "#lending" : "#owes", `End of ${last.label}`));
+  tiles.push(tile("Cash", "cash", v.cash, "cash", y.cash, "money", "#owes", `End of ${last.label}`));
+  tiles.push(tile("Total debt", "total_debt", v.totalDebt, "totalDebt", y.totalDebt, "money", "#owes", `End of ${last.label}`));
+  return `<div class="kt-row" aria-label="Key numbers">${tiles.join("")}</div>`;
+}
+
+/* Section menu: a side menu on wide screens, a scrolling row of buttons on narrow ones; it stays on screen and
+   marks the section you are in. */
+const NAV_NAMES = { glance: "At a glance", about: "What it does", growing: "Growing?", sells: "What it sells", profitable: "Profitable?",
+  explain: "Why it changed", guidance: "Outlook", cash: "Cash", lending: "Lending", owes: "Owes vs has", shares: "Share count",
+  valuation: "Valuation", insiders: "Insiders", holders: "Big holders", people: "Employees", where: "Locations",
+  recent: "Recent filings", industry: "Vs industry", compare: "Compare", "all-numbers": "All numbers" };
+function sectionNav(st) {
+  const ids = ["glance", "about", ...st.sections.map((s) => s.id), "industry", "compare", "all-numbers"].filter((id) => document.getElementById(id));
+  const nav = document.createElement("nav");
+  nav.className = "sec-nav";
+  nav.setAttribute("aria-label", "Sections of this page");
+  nav.innerHTML = `<ul>${ids.map((id) => `<li><a href="#${id}" data-nav="${id}">${esc(NAV_NAMES[id] || st.sections.find((s) => s.id === id)?.question || id)}</a></li>`).join("")}</ul>`;
+  const main = $("main"), body = document.createElement("div");
+  body.className = "story-main";
+  while (main.firstChild) body.appendChild(main.firstChild);
+  main.classList.add("has-nav");
+  main.append(nav, body);
+  const links = Object.fromEntries([...nav.querySelectorAll("a")].map((a) => [a.dataset.nav, a]));
+  let current = null;
+  const mark = (id) => {
+    if (id === current || !links[id]) return;
+    if (current) links[current].removeAttribute("aria-current");
+    current = id;
+    links[id].setAttribute("aria-current", "location");
+    const a = links[id], box = nav;  // keep the marked item visible inside the menu, without moving the page
+    if (box.scrollWidth > box.clientWidth) box.scrollTo({ left: a.offsetLeft - 12, behavior: "smooth" });
+    else if (a.offsetTop < box.scrollTop || a.offsetTop > box.scrollTop + box.clientHeight - 30) box.scrollTo({ top: a.offsetTop - 40 });
+  };
+  const io = new IntersectionObserver((es) => {
+    const vis = es.filter((e) => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+    if (vis.length) mark(vis[0].target.id);
+  }, { rootMargin: "-20% 0px -70% 0px" });
+  ids.forEach((id) => io.observe(document.getElementById(id)));
+  mark(ids[0]);
+  // at the very bottom the last section may never reach the marking line
+  window.addEventListener("scroll", () => {
+    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) mark(ids[ids.length - 1]);
+  }, { passive: true });
 }
 
 /* Jump links: smooth scroll, open folded sections, briefly highlight where you landed; a floating ↑ button. */
@@ -763,7 +841,18 @@ function initCompare(co, sectors) {
 async function initStory() {
   const ticker = (new URLSearchParams(location.search).get("t") || "").toUpperCase();
   let co;
-  try { co = await load(`data/${ticker}.json`); } catch { header(); $("main").innerHTML = `<p>Unknown company.</p>`; return; }
+  try { co = await load(`data/${ticker}.json`); } catch {
+    const w = await siteInfo().catch(() => null);
+    header(w?.updated);
+    const former = (w?.former || []).find((c) => c.ticker === ticker);
+    const add = ticker && requestURL(`add ${ticker}`);
+    $("main").innerHTML = `<h1>${esc(ticker || "Company")}</h1><p>${former ? `${esc(ticker)} was removed from your site on ${esc(former.removedOn)}.
+      Its findings history is kept in the <a href="findings.html#${encodeURIComponent(ticker)}">Findings log</a>.` : `This company is not on your site.`}</p>
+      ${add && /^[A-Z][A-Z0-9.\-]{0,9}$/.test(ticker) ? `<p><a class="btn btn-info" href="${esc(add)}" target="_blank" rel="noopener">+ Add ${esc(ticker)} to my site</a>
+        <span class="small muted">Opens a pre-filled GitHub request; press Submit and its page is ready in about 5 minutes.</span></p>` : ""}
+      <p><a href="index.html">← My companies</a></p>`;
+    return;
+  }
   await siteInfo().catch(() => null);
   header(co.updated);
   document.title = `${co.ticker} — ${co.name}`;
@@ -781,8 +870,9 @@ async function initStory() {
     <h1>${esc(co.name)} <span class="muted">(${esc(co.ticker)})</span></h1>
     <p class="sub">${co.sector ? `${termHTML("sector_group", "Sector")}: <a href="sectors.html?s=${encodeURIComponent(co.sector)}">${esc(co.sector)}</a> · ` : ""}${co.sicDescription || co.sic ? `${co.sicDescription ? `${esc(co.sicDescription)} ` : ""}${co.sic ? `(${termHTML("sic", `SEC code ${co.sic}`)})` : ""} · ` : ""}${termHTML("fiscal_year", "Fiscal year")}: ${esc(fyEndLabel(co.fiscalYearEnd, co.weeks5253))}
       · <button class="btn btn-info" id="fbtn" title="Automated suggestions — hidden by default">ⓘ Findings (suggestions)</button>
-      ${onSite(co.ticker) ? starHTML(co.ticker) : ""}</p>
+      ${onSite(co.ticker) ? starHTML(co.ticker) + removeHTML(co.ticker) : ""}</p>
     ${(SITE?.companies || []).find((c) => c.ticker === co.ticker)?.stale ? `<div class="note">This company's data was not updated in the latest run because it failed a safety check; the information below is from the previous update (${esc(co.updated)}).</div>` : ""}
+    ${tilesHTML(co, st)}
     ${newerHTML(st)}
     ${glanceHTML(st, co)}
     <section class="card story" id="about"><div class="q-head"><h2>What does it do?</h2><span class="q-tools"><a class="to-top" href="#glance">↑ Top</a></span></div>${about}</section>
@@ -861,6 +951,7 @@ async function initStory() {
       `<span>Point at (or tap) the chart for exact figures.</span>`;
     drawChart($(`#ch-${i}`), series, { type: c.type, kind: c.kind, time: !!c.time, height: 240 });
   });
+  sectionNav(st);
   drawAll();
   // opened with a section link (e.g. company.html?t=XYZ#cash): go there once the page is built
   if (location.hash.length > 1) { const t = document.getElementById(location.hash.slice(1)); if (t) setTimeout(() => goTo(t, "auto"), 50); }
@@ -892,6 +983,22 @@ const SECTOR_COLS = [
   ["operatingMargin", "Operating margin", "median"],
 ];
 const SECTOR_TERMS = { revGrowth: ["revenue", "Revenue"], netMargin: ["net_margin", "Net margin"], operatingMargin: ["operating_margin", "Operating margin"] };
+
+const SECTOR_ICONS = { "All sectors": "🌐", Technology: "💻", "Communications & media": "📡", "Health care": "🏥",
+  "Banks, insurance & finance": "🏦", "Real estate": "🏠", Energy: "⛽", Utilities: "💡", Materials: "🧱",
+  "Industry, transport & business services": "🏭", "Consumer products": "🛒", "Shops, leisure & consumer services": "🛍️", Other: "•" };
+const SECTOR_WHAT = { revGrowth: "revenue vs a year earlier", grew: "companies whose revenue was higher than a year earlier", netMargin: "net income ÷ revenue",
+  profitable: "companies with net income above zero (companies without revenue are not counted)", operatingMargin: "operating income ÷ revenue" };
+
+/* A tiny trend line (no axis) for a sector card; the exact figures are in the chart further down. */
+function sparkHTML(vals) {
+  const pts = vals.map((v, i) => [i, v]).filter(([, v]) => v != null);
+  if (pts.length < 2) return "";
+  const lo = Math.min(0, ...pts.map(([, v]) => v)), hi = Math.max(0, ...pts.map(([, v]) => v)), W = 120, H = 30;
+  const X = (i) => 2 + (i / (vals.length - 1)) * (W - 4), Y = (v) => H - 2 - ((v - lo) / (hi - lo || 1)) * (H - 4);
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" aria-hidden="true"><line x1="0" x2="${W}" y1="${Y(0)}" y2="${Y(0)}" class="spark-0"/>
+    <polyline points="${pts.map(([i, v]) => `${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join(" ")}"/></svg>`;
+}
 
 function sectorCell(st, kind, what, periodLabel, sizeWords) {
   if (!st || st.tooFew) return `<span class="nr" title="Fewer than the minimum number of companies with this figure">Not enough companies (${st ? st.n : 0})</span>`;
@@ -926,13 +1033,17 @@ async function initSectors() {
         <option value="big" id="sx-big">Larger companies only</option></select></label>
     </div>
     <p class="small muted" id="sx-about"></p>
-    <div class="table-wrap stack"><table id="sx-table"></table></div>
+    <div class="sx-cards" id="sx-cards"></div>
+    <h2>Compare sectors on one measure</h2>
+    <div class="controls"><label>Measure <select id="sx-bar-metric">${SECTOR_COLS.map(([k, label]) => `<option value="${k}">${esc(label)}</option>`).join("")}</select></label></div>
+    <p class="small muted">Sectors are always in the same order (not sorted). Every value is ${termHTML("calculated", "Calculated")}; the table below has the details.</p>
+    <div class="sx-bars" id="sx-bars"></div>
+    <details class="card sx-table-box"><summary>Show everything as a table</summary><div class="table-wrap stack"><table id="sx-table"></table></div></details>
     <h2 id="sx-detail-h">One sector over the years</h2>
     <div class="controls"><label>Sector <select id="sx-sector">${sectors.map((s) => `<option${s === want ? " selected" : ""}>${esc(s)}</option>`).join("")}</select></label>
       <label>Measure <select id="sx-metric">${SECTOR_COLS.map(([k, label]) => `<option value="${k}">${esc(label)}</option>`).join("")}</select></label></div>
     <div class="legend" id="sx-legend"></div><div id="sx-chart"></div>
-    <div class="card small">
-      <h3>How to read this page</h3>
+    <details class="card small sx-help"><summary>How to read this page (where the figures come from, what is left out)</summary>
       <ul>
         <li><b>Sectors</b> are ${termHTML("sector_group", "this site's own grouping")} of the industry code the SEC gives each company (its latest 10-K or 10-Q).
           Companies whose code says little about their business can look oddly placed.</li>
@@ -953,7 +1064,7 @@ async function initSectors() {
         figures from the <a href="${esc(d.sources.figures)}" target="_blank" rel="noopener">SEC's XBRL "frames" data</a>
         (example: <a href="${esc(d.sources.example)}" target="_blank" rel="noopener">net income, ${esc(d.periods[0].label)}</a>).
         Updated weekly; last update ${esc(d.updated)}. ${d.companiesWithCode.toLocaleString("en-US")} companies with an industry code.</p>
-    </div>`;
+    </details>`;
 
   const draw = () => {
     const pid = $("#sx-period").value, size = $("#sx-size").value;
@@ -974,6 +1085,46 @@ async function initSectors() {
         <td data-l="Companies">${(x.companies || 0).toLocaleString("en-US")}</td>${cells}</tr>`;
     }).join("");
     $("#sx-table").innerHTML = head + `<tbody>${rows}</tbody>`;
+
+    // cards: three headline figures per sector and a small trend line of revenue change over the calendar years
+    const years = d.periods.filter((x) => x.kind === "year").reverse();
+    const big = (st, kind, what) => !st || st.tooFew ? `<span class="nr">Not enough companies</span>`
+      : (kind === "share" ? esc(`${(st.share * 100).toFixed(0)}%`) : what === "revGrowth" ? pct(st.median) : esc(fmt(st.median, "pct")))
+        + calcBadge(kind === "share" ? `Calculated: ${st.count} of ${st.n} ${sizeWords} (${p.label}) — ${SECTOR_WHAT[what]}`
+          : `Calculated: the middle value (median) of ${st.n} ${sizeWords} (${p.label}) — ${SECTOR_WHAT[what]}; the middle half are between ${fmt(st.p25, "pct")} and ${fmt(st.p75, "pct")}`);
+    $("#sx-cards").innerHTML = sectors.filter((s) => s !== "Other" || (d.data[size]?.[s]?.[pid]?.companies || 0) >= d.minCompanies).map((s) => {
+      const x = d.data[size]?.[s]?.[pid] || {};
+      const own = s === "All sectors" ? "" : (mine[s] || []).map((t) => `<a href="company.html?t=${encodeURIComponent(t)}">${esc(t)}</a>`).join(" ");
+      const trend = sparkHTML(years.map((yp) => { const st = d.data[size]?.[s]?.[yp.id]?.revGrowth; return st && !st.tooFew ? st.median : null; }));
+      return `<article class="sx-card${s === "All sectors" ? " sx-card-all" : ""}">
+        <h3><span aria-hidden="true">${SECTOR_ICONS[s] || "•"}</span> ${esc(s)}</h3>
+        <p class="small muted">${(x.companies || 0).toLocaleString("en-US")} ${esc(sizeWords)}</p>
+        <dl><div><dt>Revenue vs a year earlier <span class="muted">(median)</span></dt><dd>${big(x.revGrowth, "median", "revGrowth")}</dd></div>
+          <div><dt>Companies with a profit</dt><dd>${big(x.profitable, "share", "profitable")}</dd></div>
+          <div><dt>Net margin <span class="muted">(median)</span></dt><dd>${big(x.netMargin, "median", "netMargin")}</dd></div></dl>
+        ${trend ? `<p class="sx-trend">${trend}<span class="small muted">Revenue change, ${esc(years[0].label)}–${esc(years[years.length - 1].label)}</span></p>` : ""}
+        ${own ? `<p class="small">Yours: ${own}</p>` : ""}
+        <button type="button" class="btn sx-more" data-sector="${esc(s)}">Over the years →</button></article>`;
+    }).join("");
+    drawBars();
+  };
+  const drawBars = () => {
+    const pid = $("#sx-period").value, size = $("#sx-size").value, key = $("#sx-bar-metric").value;
+    const [, label, kind] = SECTOR_COLS.find((c) => c[0] === key);
+    const val = (s) => { const st = d.data[size]?.[s]?.[pid]?.[key]; return st && !st.tooFew ? (kind === "share" ? st.share : st.median) : null; };
+    const vals = sectors.map(val).filter((v) => v != null);
+    const lo = Math.min(0, ...vals), hi = Math.max(0, ...vals), span = hi - lo || 1;
+    $("#sx-bars").innerHTML = `<p class="small muted">${esc(label)}${kind === "median" ? " — middle company (median)" : " — share of companies"}, ${esc(d.periods.find((x) => x.id === pid).label)}</p>` +
+      sectors.map((s) => {
+        const v = val(s);
+        if (v == null) return `<div class="sx-bar"><span class="sx-bar-name">${esc(s)}</span><span class="sx-bar-track"></span><span class="sx-bar-val nr">Not enough companies</span></div>`;
+        const left = ((Math.min(v, 0) - lo) / span) * 100, width = (Math.abs(v) / span) * 100;
+        const cls = key === "revGrowth" ? (v >= 0 ? "up" : "down") : "neutral";
+        const txt = key === "revGrowth" ? `${v >= 0 ? "↑" : "↓"} ${(Math.abs(v) * 100).toFixed(1)}%` : kind === "share" ? `${(v * 100).toFixed(0)}%` : fmt(v, "pct");
+        return `<div class="sx-bar${s === "All sectors" ? " sx-bar-all" : ""}"><span class="sx-bar-name">${esc(s)}</span>
+          <span class="sx-bar-track">${lo < 0 ? `<i class="sx-zero" style="left:${((0 - lo) / span) * 100}%"></i>` : ""}<i class="sx-fill ${cls}" style="left:${left}%;width:${Math.max(width, 0.4)}%"></i></span>
+          <span class="sx-bar-val">${esc(txt)}</span></div>`;
+      }).join("");
   };
   const drawDetail = () => {
     const s = $("#sx-sector").value, key = $("#sx-metric").value;
@@ -994,6 +1145,15 @@ async function initSectors() {
   $("#sx-period").onchange = draw;
   $("#sx-size").onchange = () => { draw(); drawDetail(); };
   $("#sx-sector").onchange = drawDetail;
+  $("#sx-bar-metric").onchange = drawBars;
+  $("#sx-cards").addEventListener("click", (e) => {
+    const b = e.target.closest(".sx-more");
+    if (!b) return;
+    $("#sx-sector").value = b.dataset.sector;
+    drawDetail();
+    document.getElementById("sx-detail-h").scrollIntoView({ behavior: scrollMode(), block: "start" });
+    $("#sx-sector").focus({ preventScroll: true });
+  });
   $("#sx-metric").onchange = drawDetail;
   draw();
   drawDetail();
@@ -1001,7 +1161,138 @@ async function initSectors() {
   if (want) setTimeout(() => document.getElementById("sx-detail-h")?.scrollIntoView(), 50);
 }
 
+/* ================= FIND COMPANIES (weekly docs/data/finder.json) =================
+   The user sets the filters; the site lists every listed company that matches, A–Z by default. No scores, no picks,
+   and nothing is added to the user's site unless they press "+ Add". */
+const FIND_FILTERS = [
+  ["sector", "Sector", null],
+  ["rev", "Revenue in the year", [["", "Any"], ["1e7", "$10M or more"], ["1e8", "$100M or more"], ["1e9", "$1B or more"], ["1e10", "$10B or more"]]],
+  ["growth", "Revenue vs the year before", [["", "Any"], ["up", "Higher"], ["0.1", "Up 10% or more"], ["0.2", "Up 20% or more"], ["down", "Lower"]]],
+  ["streak", "Years in a row with revenue up", [["", "Any"], ["2", "2 or more"], ["3", "3 or more"], ["5", "All 5 years checked"]]],
+  ["profit", "Profit in the year", [["", "Any"], ["yes", "Made a profit"], ["no", "Made a loss"]]],
+  ["margin", "Net margin in the year", [["", "Any"], ["0", "0% or more"], ["0.1", "10% or more"], ["0.2", "20% or more"]]],
+  ["fcf", "Free cash flow in the year", [["", "Any"], ["pos", "Above zero"], ["neg", "Below zero"]]],
+  ["qgrowth", "Latest quarter: revenue vs a year earlier", [["", "Any"], ["up", "Higher"], ["0.1", "Up 10% or more"], ["0.2", "Up 20% or more"], ["down", "Lower"]]],
+];
+const FIND_SORTS = { ticker: "Company", revenue: "Revenue", revGrowth: "vs year before", yearsUp: "Years up", netMargin: "Net margin", fcf: "Free cash flow", qRevGrowth: "Latest quarter" };
+
+function findMatch(r, f) {
+  // "Higher" / "Lower" match what the list shows: a change under 0.05% is shown as "unchanged"
+  const atLeast = (v, want) => want === "" || (want === "up" ? v != null && v >= 0.0005 : want === "down" ? v != null && v <= -0.0005 : v != null && v >= +want);
+  return (!f.sector || r.sector === f.sector) && (!f.rev || r.revenue >= +f.rev) && atLeast(r.revGrowth, f.growth || "")
+    && (!f.streak || (r.yearsUp ?? -1) >= +f.streak) && (!f.profit || r.profit === (f.profit === "yes"))
+    && atLeast(r.netMargin, f.margin || "") && (!f.fcf || (r.fcf != null && (f.fcf === "pos" ? r.fcf > 0 : r.fcf < 0)))
+    && atLeast(r.qRevGrowth, f.qgrowth || "");
+}
+
+async function initFinder() {
+  const [d, w] = await Promise.all([load("data/finder.json"), siteInfo().catch(() => null)]);
+  header(w?.updated);
+  document.title = "Find companies — Stock Facts";
+  const rows = d.rows.map((r) => Object.fromEntries(d.cols.map((c, i) => [c, r[i]])));
+  const Y = d.year.label, Q = d.quarter.label;
+  const q = new URLSearchParams(location.search);
+  const allowed = (k, list) => (k === "sector" ? d.sectors : list.map(([v]) => v));
+  const f = Object.fromEntries(FIND_FILTERS.map(([k, , list]) => [k, allowed(k, list).includes(q.get(k)) ? q.get(k) : ""]));
+  let sort = Object.hasOwn(FIND_SORTS, q.get("sort") || "") ? q.get("sort") : "ticker", desc = q.get("dir") === "desc", shown = 50;
+  const opts = (k, list) => list.map(([v, label]) => `<option value="${esc(v)}"${f[k] === v ? " selected" : ""}>${esc(label)}</option>`).join("");
+  $("main").innerHTML = `
+    <h1>Find companies</h1>
+    <p class="sub">Choose what you are looking for; the list shows the US-listed companies in the SEC's data that match
+      (${rows.length.toLocaleString("en-US")} companies with revenue in ${esc(Y)}), using the figures they reported in their 10-K and 10-Q reports.
+      The site does not pick, score or recommend companies — and nothing is added to your site unless you press "+ Add".</p>
+    <p class="key">Colours show <b>direction only</b>, not good or bad: <span class="dir up">↑ up</span> <span class="dir down">↓ down</span>.</p>
+    <div class="card"><div class="find-grid">${FIND_FILTERS.map(([k, label, list]) => `<label>${esc(label)}${k === "qgrowth" ? ` (${esc(Q)})` : k === "sector" ? "" : ` (${esc(Y)})`}
+      <select data-f="${k}">${k === "sector" ? opts(k, [["", "Any"], ...d.sectors.map((s) => [s, s])]) : opts(k, list)}</select></label>`).join("")}</div>
+      <p class="small"><button class="btn" id="fd-reset">Clear all filters</button></p></div>
+    <p class="small muted">Figures are for each company's fiscal year that the SEC matches to calendar year ${esc(Y)} (the months are shown under
+      each revenue figure), and its quarter matched to ${esc(Q)}. Past figures do not say how a company or its shares will do. More below the list.</p>
+    <div class="controls"><label>Sort by <select id="fd-sort">${Object.entries(FIND_SORTS).map(([k, label]) => `<option value="${k}">${esc(label === "Company" ? "Company (A–Z)" : label)}</option>`).join("")}</select></label>
+      <label>Order <select id="fd-dir"><option value="asc">Lowest first</option><option value="desc">Highest first</option></select></label></div>
+    <p id="fd-count" aria-live="polite"></p>
+    <div class="table-wrap stack"><table id="fd-table"></table></div>
+    <p id="fd-more"></p>
+    <div class="card small"><h3>How to read this list</h3><ul>
+      <li>Figures are for <b>calendar year ${esc(Y)}</b> and the latest calendar quarter, <b>${esc(Q)}</b>, as lined up by the SEC: each company's fiscal
+        year or quarter is matched to the nearest calendar period. For a company whose year ends in June, "${esc(Y)}" is July ${esc(String(+Y - 1))}–June ${esc(Y)},
+        even if a newer year has been reported since — the months are shown under each revenue figure. Figures on a company's own page can therefore differ.</li>
+      <li>Only figures stated in a company's 10-K or 10-Q are used. When the SEC's copy of a figure came from another document (for example a proxy
+        statement), the figure in the company's own report is used instead, or the figure is left out.</li>
+      <li>"Revenue vs the year before" compares each company with itself, using the same revenue line in both years. "Years in a row" counts back
+        from ${esc(Y)} (at most 5: ${esc(String(+Y - 4))}–${esc(Y)}).</li>
+      <li>${termHTML("fcf", "Free cash flow")} = operating cash flow − spending on property and equipment (Calculated). Not shown for banks, insurers and other
+        finance companies, whose cash flow mostly reflects lending and deposits.</li>
+      <li>Companies without revenue in ${esc(Y)}, companies whose figures use other labels or currencies, and companies without a 10-K or 10-Q in recent years are not listed.
+        "Not reported" means the figure is not in the SEC's standard data — open the company's filing to check. Many companies never report their fourth
+        quarter on its own, so they have no figure for some calendar quarters.</li>
+      <li>Free cash flow uses spending on property and equipment as reported; a company's own page may also count software purchases, so it can differ slightly.</li>
+      <li>Past figures do not say how a company or its shares will do. Updated weekly; last update ${esc(d.updated)}.
+        Source: the companies' own figures in the <a href="https://www.sec.gov/search-filings/edgar-application-programming-interfaces" target="_blank" rel="noopener">SEC's XBRL data</a>.</li>
+    </ul></div>`;
+
+  const cell = (v, kind, note) => v == null ? `<span class="nr">Not reported</span>` : (kind === "chg" ? pct(v) : esc(fmt(v, kind))) + (note ? calcBadge(note) : "");
+  const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const my = (iso) => iso ? `${MON[+iso.slice(5, 7) - 1]} ${iso.slice(0, 4)}` : "";
+  const niWords = { "": "net income", common: "net income available to common shareholders (after preferred dividends)",
+    all: "profit including the share of minority owners" };
+  const draw = () => {
+    const p = new URLSearchParams();
+    for (const [k, v] of Object.entries(f)) if (v) p.set(k, v);
+    if (sort !== "ticker") p.set("sort", sort);
+    if (desc) p.set("dir", "desc");
+    history.replaceState(null, "", p.toString() ? `?${p}` : location.pathname);
+    const list = rows.filter((r) => findMatch(r, f));
+    const key = (r) => r[sort];
+    list.sort((a, b) => {
+      const x = key(a), y = key(b);
+      if (x == null && y == null) return a.ticker.localeCompare(b.ticker);
+      if (x == null) return 1;
+      if (y == null) return -1;
+      const c = typeof x === "string" ? x.localeCompare(y) : x - y;
+      return (desc ? -c : c) || a.ticker.localeCompare(b.ticker);
+    });
+    $("#fd-count").innerHTML = `<b>${list.length.toLocaleString("en-US")}</b> of ${rows.length.toLocaleString("en-US")} companies match,
+      sorted by ${esc(FIND_SORTS[sort] === "Company" ? "company name" : FIND_SORTS[sort].toLowerCase())}, ${sort === "ticker" ? (desc ? "Z–A" : "A–Z") : desc ? "highest first" : "lowest first"}.` +
+      (f.fcf ? ` <span class="small muted">Banks, insurers and other finance companies have no free cash flow figure here, so this filter leaves them out.</span>` : "");
+    $("#fd-sort").value = sort;
+    $("#fd-dir").value = desc ? "desc" : "asc";
+    const th = (k) => `<th scope="col"${sort === k ? ` aria-sort="${desc ? "descending" : "ascending"}"` : ""}><button type="button" class="sort-btn" data-sort="${k}">${esc(FIND_SORTS[k])}${sort === k ? (desc ? " ▼" : " ▲") : ""}</button></th>`;
+    const body = list.slice(0, shown).map((r) => {
+      const on = onSite(r.ticker), add = requestURL(`add ${r.ticker}`);
+      const action = on ? `<a class="btn btn-info" href="company.html?t=${encodeURIComponent(r.ticker)}">Open</a>`
+        : add ? `<a class="btn btn-info" href="${esc(add)}" target="_blank" rel="noopener" title="Opens a pre-filled GitHub request — press Submit; the company's page is ready in about 5 minutes">+ Add</a>` : "";
+      const link = (accn, html) => accn ? `<a class="v" href="${secIndex(r.cik, accn)}" target="_blank" rel="noopener">${html}</a>` : html;
+      return `<tr><td data-l="Company" style="white-space:normal;text-align:left"><b>${esc(r.ticker)}</b> <span class="muted">${esc(r.name)}</span><span class="chg">${esc(r.sector)}</span></td>
+        <td data-l="Revenue ${esc(Y)}">${link(r.accn, esc(fmt(r.revenue, "money")))}${r.start ? `<span class="chg">${esc(my(r.start))}–${esc(my(r.end))}</span>` : ""}</td>
+        <td data-l="vs year before">${cell(r.revGrowth, "chg", `Calculated: revenue ${Y} vs ${+Y - 1}, same revenue line`)}</td>
+        <td data-l="Years up">${r.yearsUp == null ? `<span class="nr">Not reported</span>` : `${r.yearsUp}${r.yearsUpAtLeast ? "+" : ""}${calcBadge(`Calculated: calendar years in a row, up to ${Y}, with revenue higher than the year before (at most 5 checked)${r.yearsUpAtLeast ? "; earlier years have no figure in the SEC data, so it may be more" : ""}`)}`}</td>
+        <td data-l="Net margin">${r.netMargin == null ? `<span class="nr">Not reported</span>` : link(r.niAccn, esc(fmt(r.netMargin, "pct"))) + calcBadge(`Calculated: ${niWords[r.niTag || ""] || "net income"} ÷ revenue`)}</td>
+        <td data-l="Free cash flow">${r.fcf == null ? `<span class="nr">${r.sector === "Banks, insurance & finance" ? "Not shown for finance companies" : "Not reported"}</span>` : link(r.fcfAccn, esc(fmt(r.fcf, "money"))) + calcBadge("Calculated: operating cash flow − spending on property and equipment")}</td>
+        <td data-l="Latest quarter">${r.qRevGrowth == null ? `<span class="nr">${r.qRevenue != null ? `No figure for the same quarter a year earlier` : `No figure for ${esc(Q)} in the SEC data`}</span>` : link(r.qAccn, pct(r.qRevGrowth)) + calcBadge(`Calculated: revenue ${Q} vs the same quarter a year earlier`) + (r.qStart ? `<span class="chg">${esc(my(r.qStart))}–${esc(my(r.qEnd))}</span>` : "")}</td>
+        <td data-l="">${action}</td></tr>`;
+    }).join("");
+    $("#fd-table").innerHTML = `<thead><tr>${th("ticker")}<th scope="col">${termHTML("revenue", `Revenue ${Y}`)}</th>${["revGrowth", "yearsUp", "netMargin", "fcf", "qRevGrowth"].map(th).join("")}<th scope="col"><span class="sr-only">Action</span></th></tr></thead>
+      <tbody>${body || `<tr><td colspan="8" class="nr">No company matches all these filters.</td></tr>`}</tbody>`;
+    $("#fd-more").innerHTML = list.length > shown ? `<button class="btn" id="fd-more-btn">Show ${Math.min(50, list.length - shown)} more</button> <span class="small muted">(showing ${shown} of ${list.length.toLocaleString("en-US")})</span>` : "";
+  };
+  document.querySelectorAll("[data-f]").forEach((s) => (s.onchange = () => { f[s.dataset.f] = s.value; shown = 50; draw(); }));
+  $("#fd-sort").onchange = (e) => { sort = e.target.value; shown = 50; draw(); };
+  $("#fd-dir").onchange = (e) => { desc = e.target.value === "desc"; shown = 50; draw(); };
+  $("#fd-reset").onclick = () => { for (const k in f) f[k] = ""; document.querySelectorAll("[data-f]").forEach((s) => (s.value = "")); shown = 50; draw(); };
+  $("main").addEventListener("click", (e) => {
+    const b = e.target.closest(".sort-btn");
+    if (b) { const k = b.dataset.sort; desc = sort === k ? !desc : false; sort = k; draw(); $(`.sort-btn[data-sort="${k}"]`)?.focus(); }
+    if (e.target.closest("#fd-more-btn")) {
+      const before = shown;
+      shown += 50; draw();
+      const row = $("#fd-table tbody").rows[before];
+      if (row) { row.setAttribute("tabindex", "-1"); row.focus(); }
+    }
+  });
+  draw();
+}
+
 const page = document.body.dataset.page;
-({ index: initHome, company: initStory, findings: initFindingsLog, sectors: initSectors })[page]?.().catch((e) => {
+({ index: initHome, company: initStory, findings: initFindingsLog, sectors: initSectors, find: initFinder })[page]?.().catch((e) => {
   $("main").innerHTML = `<p class="nr">Could not load data: ${esc(e.message)}</p>`;
 });

@@ -96,3 +96,45 @@ def test_file_changing_during_download_stops_instead_of_hanging():
     f = so.RangeFile("u", fetch, block=4096)
     with pytest.raises(RuntimeError):
         f.read(10)
+
+
+def test_finder_rows_years_up_and_free_cash_flow():
+    periods = so.choose_periods(date(2026, 12, 3))
+    ids = {p["id"] for p in periods} | {p["compare"] for p in periods}
+    revs = {"CY2020": 50, "CY2021": 60, "CY2022": 55, "CY2023": 70, "CY2024": 80, "CY2025": 100,
+            "CY2025Q3": 20, "CY2026Q3": 25}
+    figs = {pid: {1: _co(revs[pid], ni=10), 2: _co(revs[pid], ni=-1)} for pid in ids}
+    figs["CY2025"][3] = _co(0)                                           # no revenue: not listed
+    sics = {1: "7372", 2: "6022", 3: "7372"}
+    tickers = {1: ("BBB", "Bee"), 2: ("AAA", "Aye"), 3: ("CCC", "Cee"), 4: ("DDD", "No code")}
+    cash = {"ocf": {1: {"v": 30, "accn": "o"}, 2: {"v": 30, "accn": "o"}}, "capex": {1: {"v": 5, "accn": "c"}, 2: {"v": 5, "accn": "c"}}}
+    rows = [dict(zip(so.FINDER_COLS, r)) for r in so.finder_rows(figs, periods, sics, tickers, cash)]
+    assert [r["ticker"] for r in rows] == ["AAA", "BBB"]                 # A–Z; no revenue / no industry code left out
+    b = rows[1]
+    assert b["yearsUp"] == 3 and b["yearsUpAtLeast"] is False and b["revGrowth"] == 0.25 and b["qRevGrowth"] == 0.25 and b["fcf"] == 25 and b["profit"] is True
+    assert rows[0]["fcf"] is None and rows[0]["profit"] is False         # finance companies: no free cash flow
+    assert so.years_up({"A": {}, "B": {}}, [{"id": "A", "compare": "B"}], 1) == (None, False)
+
+
+def test_proxy_figure_replaced_by_the_report_figure():
+    so._concepts.clear()
+    frames = {"data": [{"cik": 7, "val": 9, "accn": "proxy-1", "start": "2025-01-01", "end": "2025-12-31"},
+                       {"cik": 8, "val": 5, "accn": "rep-2", "start": "2025-01-01", "end": "2025-12-31"},
+                       {"cik": 9, "val": 4, "accn": "proxy-3", "start": "2025-01-01", "end": "2025-12-31"}]}
+    concept = {"units": {"USD": [{"start": "2025-01-01", "end": "2025-12-31", "val": -9000, "accn": "rep-1", "form": "10-K", "filed": "2026-02-01"},
+                                 {"start": "2025-01-01", "end": "2025-12-31", "val": 9, "accn": "proxy-1", "form": "DEF 14A", "filed": "2026-04-01"}]}}
+    get = lambda url: frames if "frames" in url else concept if "CIK0000000007" in url else {"units": {}}
+    out = so.frame("NetIncomeLoss", "CY2025", {"rep-2"}, get)
+    assert out[7]["v"] == -9000 and out[7]["accn"] == "rep-1"      # the 10-K's figure, linked to the 10-K
+    assert out[8]["v"] == 5 and 9 not in out                        # no report states it: left out
+
+
+def test_form_index_and_preferred_tickers(monkeypatch):
+    idx = "Form Type   Company Name   CIK   Date Filed  File Name\n" + \
+        "10-K             SOME CO                                                       123         2026-02-01  edgar/data/123/0000123-26-000001.txt\n".replace("0000123-26", "0000000123-26") + \
+        "DEF 14A          SOME CO                                                       123         2026-04-01  edgar/data/123/0000000123-26-000002.txt\n"
+    assert so.parse_form_index(idx) == {"0000000123-26-000001"}
+    assert so.parse_form_index("20-F             FOREIGN CO   9   2026-04-01  edgar/data/9/0000000009-26-000003.txt") == {"0000000009-26-000003"}
+    monkeypatch.setattr(so, "get_json", lambda url: {"0": {"cik_str": 5, "ticker": "abc-pa", "title": "X"},
+                                                     "1": {"cik_str": 5, "ticker": "abc", "title": "X"}})
+    assert so.listed_companies() == {5: ("ABC", "X")}
