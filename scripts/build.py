@@ -24,6 +24,7 @@ from scripts.why import collect as collect_why
 from scripts.insiders import collect as collect_insiders
 from scripts.valuation import section as valuation_section
 from scripts.sec import ROOT
+from scripts.sector_map import SECTORS, sector_of
 from scripts.validate import check_company
 
 DOCS = ROOT / "docs" / "data"
@@ -155,7 +156,7 @@ def build_company(ticker, meta, today, now, offline, new_since):
     doc = {
         "ticker": ticker, "name": subs.get("name") or meta[ticker]["title"], "cik": cik,
         "kind": kind, "sic": subs.get("sic"), "sicDescription": subs.get("sicDescription"),
-        "fiscalYearEnd": subs.get("fiscalYearEnd"), "weeks5253": fin["weeks5253"], "updated": now,
+        "sector": sector_of(subs.get("sic")), "fiscalYearEnd": subs.get("fiscalYearEnd"), "weeks5253": fin["weeks5253"], "updated": now,
         "labels": LABELS, "annual": fin["annual"], "quarterly": fin["quarterly"],
         "coverShares": fin["coverShares"], "filings": filings, "about": about, "story": story,
     }
@@ -163,7 +164,7 @@ def build_company(ticker, meta, today, now, offline, new_since):
     if prev:
         new_since.extend(fresh)  # only once the whole page has been built without errors
     entry = {"ticker": ticker, "name": doc["name"], "kind": kind,
-             "sicDescription": doc["sicDescription"], "fiscalYearEnd": doc["fiscalYearEnd"],
+             "sicDescription": doc["sicDescription"], "sector": doc["sector"], "fiscalYearEnd": doc["fiscalYearEnd"],
              "weeks5253": fin["weeks5253"], "summary": strip_internal(summary(fin)),
              "annualSummary": strip_internal(annual_summary(fin)), "about": about,
              "activeFindings": sum(1 for f in findings["findings"] if f["status"] == "active"),
@@ -172,6 +173,14 @@ def build_company(ticker, meta, today, now, offline, new_since):
              "recent": [i for s in story["sections"] if s["id"] == "recent" for i in s["items"]
                         if i["date"] >= (today - timedelta(days=30)).isoformat()]}
     return files, entry, [], warnings
+
+
+def stale_entry(entry: dict) -> dict:
+    """A company whose update failed: its previous summary, marked as not updated. Its sector comes from the
+    industry code in its previously published page, so it is never left out of its sector on the home page."""
+    path = DOCS / f"{entry['ticker']}.json"
+    sic = json.loads(path.read_text(encoding="utf-8")).get("sic") if path.exists() else None
+    return {**entry, "sector": sector_of(sic) if sic else entry.get("sector") or sector_of(None), "stale": True}
 
 
 def main(argv: list[str]) -> int:
@@ -192,7 +201,7 @@ def main(argv: list[str]) -> int:
         if ticker not in meta:
             all_errors.append(f"{ticker}: not found in the SEC company list, or its data could not be downloaded")
             if ticker in old_entries:  # keep showing the previous data, marked as not updated
-                watch.append({**old_entries[ticker], "stale": True})
+                watch.append(stale_entry(old_entries[ticker]))
             continue
         try:
             files, entry, errors, warnings = build_company(ticker, meta, today, now, offline, new_since)
@@ -202,7 +211,7 @@ def main(argv: list[str]) -> int:
         all_warnings += warnings
         if errors:
             if ticker in old_entries:
-                watch.append({**old_entries[ticker], "stale": True})
+                watch.append(stale_entry(old_entries[ticker]))
             continue
         out_files.update(files)
         watch.append(entry)
@@ -219,7 +228,7 @@ def main(argv: list[str]) -> int:
                 new_since.append(f)
     new_since.sort(key=lambda f: (f.get("seen", ""), f["filed"]), reverse=True)
     favs = [t for t in cfg.get("favourites", []) if any(c["ticker"] == t for c in watch)]
-    out_files["watchlist.json"] = {"updated": now, "companies": watch, "favourites": favs,
+    out_files["watchlist.json"] = {"updated": now, "companies": watch, "favourites": favs, "sectors": SECTORS,
                                    "repo": cfg.get("repo", ""), "newSinceLastUpdate": new_since,
                                    "firstBuild": not old_watch, "warnings": all_warnings,
                                    "notUpdated": all_errors}

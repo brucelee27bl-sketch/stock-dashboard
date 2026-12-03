@@ -281,3 +281,4 @@ section.story, details#all-numbers, #glance { scroll-margin-top: 12px; }
 @media (prefers-reduced-motion: reduce) { .flash { animation: none; } }
 .top-btn.lifted { bottom: 76px; }
 section:focus, details:focus { outline: none; }
+.sector-h { margin: 18px 0 6px; font-size: 16px; }

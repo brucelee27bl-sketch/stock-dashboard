@@ -406,15 +406,25 @@ async function initHome() {
   autoRefresh("data/watchlist.json", w.updated);
 }
 
-/* One compact row per company: favourites first, then the rest A–Z. */
+/* One compact row per company: favourites first, then every company under its sector. */
 function companyListHTML(cos) {
   const byName = (a, b) => a.ticker.localeCompare(b.ticker);
-  const favs = cos.filter((co) => isFav(co.ticker)).sort(byName);
-  const rest = cos.filter((co) => !isFav(co.ticker)).sort(byName);
   const table = (list) => `<div class="co-list" role="list">${list.map(rowHTML).join("")}</div>`;
+  if (!cos.length) return `<p>No companies yet. Use the search box at the top to add one.</p>`;
+  const favs = cos.filter((co) => isFav(co.ticker)).sort(byName);
+  const order = SITE?.sectors;
+  if (!order) return (favs.length ? `<h2>★ Favourites</h2>${table(favs)}` : "") + `<h2>All my companies</h2>${table([...cos].sort(byName))}`;  // older data
+  const bySector = new Map(order.map((s) => [s, []]));
+  for (const co of [...cos].sort(byName)) {
+    const s = co.sector || "Other";
+    if (!bySector.has(s)) bySector.set(s, []);
+    bySector.get(s).push(co);
+  }
+  const groups = [...bySector].filter(([, list]) => list.length);
   return (favs.length ? `<h2>★ Favourites</h2>${table(favs)}` : "") +
-    `<h2>${favs.length ? "My other companies" : "Companies"} <span class="muted small">(${rest.length})</span></h2>` +
-    (rest.length ? table(rest) : `<p class="muted">All your companies are favourites.</p>`) +
+    `<h2>All my companies by sector <span class="muted small">(${cos.length})</span></h2>
+    <p class="small muted">${termHTML("sector_group", "Sectors")} are this site's own grouping, based on the industry code the SEC gives each company.${favs.length ? " Favourites (★) are listed here too." : ""}</p>` +
+    groups.map(([s, list]) => `<h3 class="sector-h">${esc(s)} <span class="muted small">(${list.length})</span></h3>${table(list)}`).join("") +
     (favs.length ? "" : `<p class="small muted">Tip: open a company and press "☆ Add to favourites" to pin it at the top of this list.</p>`);
 }
 
@@ -769,7 +779,7 @@ async function initStory() {
   $("main").innerHTML = `
     <p class="small"><a href="index.html">← My companies</a></p>
     <h1>${esc(co.name)} <span class="muted">(${esc(co.ticker)})</span></h1>
-    <p class="sub">${esc(co.sicDescription)} · ${termHTML("fiscal_year", "Fiscal year")}: ${esc(fyEndLabel(co.fiscalYearEnd, co.weeks5253))}
+    <p class="sub">${co.sector ? `${termHTML("sector_group", "Sector")}: ${esc(co.sector)} · ` : ""}${co.sicDescription ? `${esc(co.sicDescription)} · ` : ""}${termHTML("fiscal_year", "Fiscal year")}: ${esc(fyEndLabel(co.fiscalYearEnd, co.weeks5253))}
       · <button class="btn btn-info" id="fbtn" title="Automated suggestions — hidden by default">ⓘ Findings (suggestions)</button>
       ${onSite(co.ticker) ? starHTML(co.ticker) : ""}</p>
     ${(SITE?.companies || []).find((c) => c.ticker === co.ticker)?.stale ? `<div class="note">This company's data was not updated in the latest run because it failed a safety check; the information below is from the previous update (${esc(co.updated)}).</div>` : ""}
