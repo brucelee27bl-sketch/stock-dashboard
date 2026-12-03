@@ -3,7 +3,7 @@ name: Data update
 on:
   schedule:
     - cron: "30 6 * * *"   # main run: every day 06:30 UTC (after SEC's overnight processing)
-    - cron: "15 11-23 * * 1-5"   # weekdays, hourly 11:15-23:15 UTC = about 7am-7pm New York time (filings arrive then)
+    - cron: "17 11-23 * * 1-5"   # weekdays, hourly 11:17-23:17 UTC = about 6am-6pm New York time in winter, 7am-7pm in summer
   workflow_dispatch:        # "Run workflow" button for a manual update
 
 permissions:
