@@ -266,7 +266,7 @@ function header(updated) {
   const h = document.createElement("header");
   h.className = "top";
   h.innerHTML = `<a class="brand" href="index.html">Stock Facts</a>
-    <nav><a href="index.html">My companies</a><a href="findings.html">Findings log</a></nav>
+    <nav><a href="index.html">My companies</a><a href="sectors.html">Sectors</a><a href="findings.html">Findings log</a></nav>
     <div class="search"><input id="search" type="search" autocomplete="off" placeholder="Search any US company — name or ticker"
       aria-label="Search any US-listed company by name or ticker"><div id="search-results" class="search-results" hidden></div></div>
     <span class="updated">${updated ? `Data last changed ${esc(updated)} · checked hourly on weekdays · Source: SEC EDGAR` : ""}</span>`;

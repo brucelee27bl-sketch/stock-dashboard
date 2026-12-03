@@ -45,6 +45,13 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Sectors page (all US companies in the SEC data). If its safety check fails, last week's file stays.
+      - name: Sector overview for the Sectors page
+        env:
+          SEC_EMAIL: ${{ secrets.SEC_EMAIL }}
+        run: python -m scripts.sector_overview
+        continue-on-error: true
+
       - name: Collect industry figures from the SEC
         env:
           SEC_EMAIL: ${{ secrets.SEC_EMAIL }}
@@ -58,14 +65,17 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           cp docs/data/sectors.json /tmp/sectors.json
+          cp docs/data/sector-overview.json /tmp/sector-overview.json 2>/dev/null
           DONE=false
           for attempt in 1 2 3 4 5; do
             git add docs/data/sectors.json
+            [ -f docs/data/sector-overview.json ] && git add docs/data/sector-overview.json
             if git diff --cached --quiet; then echo "No changes."; DONE=true; break; fi
             git commit -q -m "Industry data $(date -u +%Y-%m-%d)"
             if git push; then DONE=true; break; fi
             git fetch origin && git reset --hard "origin/${GITHUB_REF_NAME}"
             cp /tmp/sectors.json docs/data/sectors.json
+            [ -f /tmp/sector-overview.json ] && cp /tmp/sector-overview.json docs/data/sector-overview.json
             sleep $((attempt * 10))
           done
           if [ "$DONE" != "true" ]; then echo "Could not publish the industry data."; exit 1; fi

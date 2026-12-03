@@ -398,7 +398,7 @@ async function initHome() {
       Click any number to see the filing it comes from. Click any underlined word marked ⓘ for a simple explanation.</p>
     ${KEY_HTML}
     ${companyListHTML(cos)}
-    <p class="small muted">To add any other US-listed company, use the search box at the top.</p>
+    <p class="small muted">To add any other US-listed company, use the search box at the top. To see how whole sectors are doing, open <a href="sectors.html">Sectors</a>.</p>
     ${(w.notUpdated || []).length ? `<div class="note">Not updated today (the data failed a safety check, so the previous data is shown):
       ${w.notUpdated.map(esc).join("; ")}</div>` : ""}
     <h2>Company reports filed in the last 30 days</h2><div class="card">${newHTML}</div>`;
@@ -779,7 +779,7 @@ async function initStory() {
   $("main").innerHTML = `
     <p class="small"><a href="index.html">← My companies</a></p>
     <h1>${esc(co.name)} <span class="muted">(${esc(co.ticker)})</span></h1>
-    <p class="sub">${co.sector ? `${termHTML("sector_group", "Sector")}: ${esc(co.sector)} · ` : ""}${co.sicDescription ? `${esc(co.sicDescription)} · ` : ""}${termHTML("fiscal_year", "Fiscal year")}: ${esc(fyEndLabel(co.fiscalYearEnd, co.weeks5253))}
+    <p class="sub">${co.sector ? `${termHTML("sector_group", "Sector")}: <a href="sectors.html?s=${encodeURIComponent(co.sector)}">${esc(co.sector)}</a> · ` : ""}${co.sicDescription || co.sic ? `${co.sicDescription ? `${esc(co.sicDescription)} ` : ""}${co.sic ? `(${termHTML("sic", `SEC code ${co.sic}`)})` : ""} · ` : ""}${termHTML("fiscal_year", "Fiscal year")}: ${esc(fyEndLabel(co.fiscalYearEnd, co.weeks5253))}
       · <button class="btn btn-info" id="fbtn" title="Automated suggestions — hidden by default">ⓘ Findings (suggestions)</button>
       ${onSite(co.ticker) ? starHTML(co.ticker) : ""}</p>
     ${(SITE?.companies || []).find((c) => c.ticker === co.ticker)?.stale ? `<div class="note">This company's data was not updated in the latest run because it failed a safety check; the information below is from the previous update (${esc(co.updated)}).</div>` : ""}
@@ -881,7 +881,127 @@ async function initStory() {
   });
 }
 
+/* ================= SECTORS PAGE (all US companies in the SEC data, weekly: docs/data/sector-overview.json) =================
+   Medians and shares of companies, Calculated from the companies' own reported figures. Sectors keep a fixed order:
+   nothing is ranked or rated. */
+const SECTOR_COLS = [
+  ["revGrowth", "Revenue vs a year earlier", "median"],
+  ["grew", "Companies with revenue up", "share"],
+  ["netMargin", "Net margin", "median"],
+  ["profitable", "Companies with a profit", "share"],
+  ["operatingMargin", "Operating margin", "median"],
+];
+const SECTOR_TERMS = { revGrowth: ["revenue", "Revenue"], netMargin: ["net_margin", "Net margin"], operatingMargin: ["operating_margin", "Operating margin"] };
+
+function sectorCell(st, kind, what, periodLabel, sizeWords) {
+  if (!st || st.tooFew) return `<span class="nr" title="Fewer than the minimum number of companies with this figure">Not enough companies (${st ? st.n : 0})</span>`;
+  if (kind === "share") {
+    return `${esc((st.share * 100).toFixed(0))}%${calcBadge(`Calculated: ${st.count} of ${st.n} ${sizeWords} (${periodLabel}) — ${what}`)}
+      <span class="chg">${st.count} of ${st.n}</span>`;
+  }
+  const val = what.startsWith("revenue") ? pct(st.median) : esc(fmt(st.median, "pct"));
+  return `${val}${calcBadge(`Calculated: the middle value (median) of ${st.n} ${sizeWords} (${periodLabel}); the middle half of them are between ${fmt(st.p25, "pct")} and ${fmt(st.p75, "pct")}`)}
+    <span class="chg">middle half ${esc(fmt(st.p25, "pct"))} to ${esc(fmt(st.p75, "pct"))}</span>`;
+}
+
+async function initSectors() {
+  const [d, w] = await Promise.all([load("data/sector-overview.json"), siteInfo().catch(() => null)]);
+  header(w?.updated);
+  document.title = "Sectors — Stock Facts";
+  const mine = {};
+  for (const c of w?.companies || []) (mine[c.sector || "Other"] ||= []).push(c.ticker);
+  const want = new URLSearchParams(location.search).get("s");
+  const sectors = d.sectors.filter((s) => s === "All sectors" || Object.values(d.data.all[s] || {}).some((x) => x.companies));
+  $("main").innerHTML = `
+    <h1>Sectors</h1>
+    <p class="sub">How whole sectors are doing, using the figures that US-listed companies report to the SEC — thousands of companies,
+      not only the ones on your site. For each sector you see the <b>middle company</b> (the ${termHTML("industry_median", "median")})
+      and how many companies had revenue up or made a profit. Every figure is ${termHTML("calculated", "Calculated")} by this site;
+      nothing here says which sector is better.</p>
+    <p class="key">Colours show <b>direction only</b>, not good or bad: <span class="dir up">↑ up</span> <span class="dir down">↓ down</span>.</p>
+    ${Date.now() - Date.parse(d.updated.replace(" UTC", "Z").replace(" ", "T")) > 9 * 864e5 ? `<div class="note">These figures were not updated this week (last update ${esc(d.updated)}).</div>` : ""}
+    <div class="controls">
+      <label>Period <select id="sx-period">${d.periods.map((p) => `<option value="${esc(p.id)}">${esc(p.kind === "quarter" ? `${p.label} (latest quarter)` : `${p.label} (calendar year)`)}</option>`).join("")}</select></label>
+      <label>Companies <select id="sx-size"><option value="all">All companies with revenue</option>
+        <option value="big" id="sx-big">Larger companies only</option></select></label>
+    </div>
+    <p class="small muted" id="sx-about"></p>
+    <div class="table-wrap stack"><table id="sx-table"></table></div>
+    <h2 id="sx-detail-h">One sector over the years</h2>
+    <div class="controls"><label>Sector <select id="sx-sector">${sectors.map((s) => `<option${s === want ? " selected" : ""}>${esc(s)}</option>`).join("")}</select></label>
+      <label>Measure <select id="sx-metric">${SECTOR_COLS.map(([k, label]) => `<option value="${k}">${esc(label)}</option>`).join("")}</select></label></div>
+    <div class="legend" id="sx-legend"></div><div id="sx-chart"></div>
+    <div class="card small">
+      <h3>How to read this page</h3>
+      <ul>
+        <li><b>Sectors</b> are ${termHTML("sector_group", "this site's own grouping")} of the industry code the SEC gives each company (its latest 10-K or 10-Q).
+          Companies whose code says little about their business can look oddly placed.</li>
+        <li><b>Every company counts once, whatever its size.</b> Under "All companies" there are many small companies, and many of them make losses;
+          "Larger companies only" shows companies with revenue of $1 billion or more in a year ($250 million or more in a quarter), judged by their revenue in the period shown.</li>
+        <li><b>Very wide ranges</b> (for example a middle half from −275% to 7%) come from companies with small revenue and large losses: the loss can be many times the revenue.</li>
+        <li><b>Revenue vs a year earlier</b> compares each company with itself, using the same revenue line in both periods. Companies without revenue
+          (for example many young drug developers) are left out of every figure on this page.</li>
+        <li><b>Periods</b> are calendar periods as lined up by the SEC: each company's fiscal year or quarter is matched to the nearest calendar
+          period, so figures can differ slightly from the company's own fiscal periods. October–December quarters are not shown: most companies report the
+          fourth quarter only inside their annual report.</li>
+        <li><b>Not included:</b> companies that label their figures differently from the standard SEC labels, figures in other currencies, and
+          companies with no 10-K or 10-Q since ${esc(String(Math.min(...d.periods.map((p) => +p.compare.slice(2, 6)))))}.
+          When fewer than ${d.minCompanies} companies have a figure, it is not shown.</li>
+        <li>For banks and insurers, "operating margin" is often not reported, and their revenue is measured differently from other companies'.</li>
+      </ul>
+      <p>Sources: industry codes from the <a href="${esc(d.sources.industryCodes)}" target="_blank" rel="noopener">SEC's Financial Statement Data Sets</a>;
+        figures from the <a href="${esc(d.sources.figures)}" target="_blank" rel="noopener">SEC's XBRL "frames" data</a>
+        (example: <a href="${esc(d.sources.example)}" target="_blank" rel="noopener">net income, ${esc(d.periods[0].label)}</a>).
+        Updated weekly; last update ${esc(d.updated)}. ${d.companiesWithCode.toLocaleString("en-US")} companies with an industry code.</p>
+    </div>`;
+
+  const draw = () => {
+    const pid = $("#sx-period").value, size = $("#sx-size").value;
+    const p = d.periods.find((x) => x.id === pid);
+    const cmp = p.kind === "quarter" ? `the same quarter a year earlier (${p.compare.slice(2, 6)})` : `${p.compare.slice(2)}`;
+    const sizeWords = size === "big" ? "larger companies" : "companies with revenue";
+    $("#sx-big").textContent = `Larger companies only (revenue of ${p.kind === "quarter" ? "$250M+ in the quarter" : "$1B+ in the year"})`;
+    $("#sx-about").innerHTML = `${esc(p.kind === "quarter" ? `Quarter ${p.label}` : `Calendar year ${p.label}`)}, compared with ${esc(cmp)}.
+      ${p.kind === "quarter" ? "Reports for a quarter keep arriving for weeks after it ends; the company counts show how many are in so far." : ""}`;
+    const head = `<thead><tr><th scope="col">Sector</th><th scope="col">Companies</th>${SECTOR_COLS.map(([k, label]) => `<th scope="col">${SECTOR_TERMS[k] ? termHTML(SECTOR_TERMS[k][0], label) : esc(label)}</th>`).join("")}</tr></thead>`;
+    const rows = sectors.map((s) => {
+      const x = d.data[size]?.[s]?.[pid] || {};
+      const cells = SECTOR_COLS.map(([k, label, kind]) => `<td data-l="${esc(label)}">${sectorCell(x[k], kind,
+        { revGrowth: "revenue vs a year earlier", grew: "companies whose revenue was higher than a year earlier", netMargin: "net income ÷ revenue",
+          profitable: "companies with net income above zero (companies without revenue are not counted)", operatingMargin: "operating income ÷ revenue" }[k], p.label, sizeWords)}</td>`).join("");
+      const own = s === "All sectors" ? "" : (mine[s] || []).map((t) => `<a href="company.html?t=${encodeURIComponent(t)}">${esc(t)}</a>`).join(", ");
+      return `<tr${s === "All sectors" ? ` class="sx-all"` : ""}><td data-l="Sector" style="white-space:normal"><b>${esc(s)}</b>${own ? `<span class="chg">Yours: ${own}</span>` : ""}</td>
+        <td data-l="Companies">${(x.companies || 0).toLocaleString("en-US")}</td>${cells}</tr>`;
+    }).join("");
+    $("#sx-table").innerHTML = head + `<tbody>${rows}</tbody>`;
+  };
+  const drawDetail = () => {
+    const s = $("#sx-sector").value, key = $("#sx-metric").value;
+    const [, label, kind] = SECTOR_COLS.find((c) => c[0] === key);
+    const years = d.periods.filter((p) => p.kind === "year").reverse();
+    const val = (p, sz) => { const st = d.data[sz]?.[s]?.[p.id]?.[key]; return st && !st.tooFew ? (kind === "share" ? st.share : st.median) : null; };
+    const series = [{ name: `All companies with revenue`, color: "var(--s1)", points: years.map((p) => ({ x: p.label, y: val(p, "all"), label: p.label })) },
+      { name: "Larger companies only", color: "var(--s5)", points: years.map((p) => ({ x: p.label, y: val(p, "big"), label: p.label })) }];
+    $("#sx-legend").innerHTML = series.map((x) => `<span><i style="background:${x.color}"></i>${esc(x.name)}</span>`).join("") +
+      `<span>${esc(s)} · ${esc(label)}${kind === "median" ? " (median)" : " (share of companies)"} · calendar years · ${termHTML("calculated", "Calculated")}</span>`;
+    if (series.every((x) => x.points.every((pt) => pt.y == null))) {
+      $("#sx-chart").innerHTML = `<p class="nr">Not enough companies with this figure in ${esc(s)} for any year.</p>`;
+    } else {
+      drawChart($("#sx-chart"), series, { type: "line", kind: "pct", height: 240 });
+      $("#sx-chart svg")?.setAttribute("aria-label", `${s}: ${label} by calendar year, all companies and larger companies`);
+    }
+  };
+  $("#sx-period").onchange = draw;
+  $("#sx-size").onchange = () => { draw(); drawDetail(); };
+  $("#sx-sector").onchange = drawDetail;
+  $("#sx-metric").onchange = drawDetail;
+  draw();
+  drawDetail();
+  window.addEventListener("resize", debounce(drawDetail, 250));
+  if (want) setTimeout(() => document.getElementById("sx-detail-h")?.scrollIntoView(), 50);
+}
+
 const page = document.body.dataset.page;
-({ index: initHome, company: initStory, findings: initFindingsLog })[page]?.().catch((e) => {
+({ index: initHome, company: initStory, findings: initFindingsLog, sectors: initSectors })[page]?.().catch((e) => {
   $("main").innerHTML = `<p class="nr">Could not load data: ${esc(e.message)}</p>`;
 });

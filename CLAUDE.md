@@ -91,6 +91,11 @@ Desktop-first layout, also works on phone.
 - Sector median for key ratios from SEC frames API + SIC codes, refreshed weekly, labelled Calculated with the number of companies.
 - This relaxes the earlier "no comparisons" decision for these specific views only.
 
+## Sectors (decided 2026-12-03)
+- Home page groups the user's companies under everyday sectors: the site's OWN grouping of SEC industry codes (scripts/sector_map.py), labelled as such. Favourites stay pinned at the top.
+- Sectors page (sectors.html, weekly docs/data/sector-overview.json): medians and shares of companies with revenue up / a profit, across all US companies in the SEC data (frames API + industry codes from the Financial Statement Data Sets). Fixed sector order, no ranking, no "best sector". Companies are never added to the user's list automatically.
+- Next: "Find companies" page — filters the user sets, A–Z results with "+ Add" buttons; no scores or picks.
+
 ## Settings
 - GitHub username: brucelee27bl-sketch
 - Starting tickers: AMD, SOFI, HNST, CRM
@@ -120,5 +125,5 @@ Use reliable, original-source company data (SEC filings first) so a retail inves
 - `scripts/` — Python (stdlib only) data pipeline. `py -m scripts.build` locally (Windows uses `py`).
 - `tests/` — pytest; `tests/fixtures/` holds trimmed real SEC responses.
 - `docs/` — the static site served by GitHub Pages; `docs/data/*.json` is generated.
-- Whenever app.js / glossary.js / story.js / styles.css change, bump the `?v=` version on their tags in all three HTML pages (otherwise browsers keep the old code and pages get stuck on "Loading…").
+- Whenever app.js / glossary.js / story.js / styles.css change, bump the `?v=` version on their tags in all four HTML pages (index, company, findings, sectors) (otherwise browsers keep the old code and pages get stuck on "Loading…").
 - Local SEC email: in git-ignored `.env` as `SEC_EMAIL=...` (set by the user). CI: secret `SEC_EMAIL`.

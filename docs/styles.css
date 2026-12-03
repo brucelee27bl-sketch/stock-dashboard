@@ -282,3 +282,4 @@ section.story, details#all-numbers, #glance { scroll-margin-top: 12px; }
 .top-btn.lifted { bottom: 76px; }
 section:focus, details:focus { outline: none; }
 .sector-h { margin: 18px 0 6px; font-size: 16px; }
+.sx-all td { background: var(--note-bg); }
