@@ -19,7 +19,7 @@ from scripts.findings import generate, merge_history
 from scripts.describe import fetch_text, get_description
 from scripts.metrics import annual_summary, enrich, summary
 from scripts.filing_text import quotes_for
-from scripts.story import build_story
+from scripts.story import REPORT_FORMS, build_story, results_candidates
 from scripts.why import collect as collect_why
 from scripts.insiders import collect as collect_insiders
 from scripts.valuation import section as valuation_section
@@ -141,7 +141,16 @@ def build_company(ticker, meta, today, now, offline, new_since):
     except Exception as e:  # extra section: never blocks the company's page
         print(f"!! {ticker}: valuation section skipped ({type(e).__name__}: {e})")
         val = None
-    story = build_story(fin, kind, filings, today, quotes, why, ins, val)
+    # Results filings from the whole recent list: some companies file so much that 120 entries cover only days.
+    results = [f for f in filings_list(subs, cik, len(subs["filings"]["recent"]["form"]))
+               if f["form"] in (*REPORT_FORMS, "8-K", "8-K/A")]
+    try:
+        for f in results_candidates(fin["quarterly"][-1]["end"], results)[:5] if fin["quarterly"] else []:
+            if f["accn"] not in quotes and (q := quotes_for(f, fetch)):
+                quotes[f["accn"]] = q
+    except Exception as e:  # only for the optional "newer filing" note
+        print(f"!! {ticker}: quotes for newer results skipped ({type(e).__name__}: {e})")
+    story = build_story(fin, kind, filings, today, quotes, why, ins, val, results)
 
     doc = {
         "ticker": ticker, "name": subs.get("name") or meta[ticker]["title"], "cik": cik,
@@ -158,7 +167,7 @@ def build_company(ticker, meta, today, now, offline, new_since):
              "weeks5253": fin["weeks5253"], "summary": strip_internal(summary(fin)),
              "annualSummary": strip_internal(annual_summary(fin)), "about": about,
              "activeFindings": sum(1 for f in findings["findings"] if f["status"] == "active"),
-             "latest": story.get("latest"), "bigChanges": story.get("bigChanges", []),
+             "latest": story.get("latest"), "newer": bool(story.get("newer")), "bigChanges": story.get("bigChanges", []),
              "note": next((s.get("notes") or [None] for s in story["sections"] if s["id"] == "profitable"), [None])[0],
              "recent": [i for s in story["sections"] if s["id"] == "recent" for i in s["items"]
                         if i["date"] >= (today - timedelta(days=30)).isoformat()]}

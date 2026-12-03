@@ -22,11 +22,24 @@ REG_KEY = re.compile(r"\b(selling (stock|share|security)holders?|we may (offer|s
 ABBREV = ("Inc.", "Co.", "No.", "Corp.", "Ltd.", "U.S.", "S.A.", "N.V.", "L.P.", "Mr.", "Ms.", "Dr.")
 
 
+# "Plan B. The …", "Class A. Holders …": here the single letter really ends the sentence
+LETTER_LABELS = {"plan", "series", "class", "appendix", "exhibit", "schedule", "part", "note", "annex", "tier", "level",
+                 "item", "option", "tranche", "group", "section", "phase", "table", "rule", "attachment"}
+
+
+def _ends_with_initial(chunk: str) -> bool:
+    """Does the text stop inside a name: 'Jane M.' (Doe) or 'J.P.' (Morgan)?"""
+    if re.search(r"(^|\s)([A-Z]\.){2,}$", chunk):
+        return True
+    m = re.search(r"(?:^|(\S+)\s)[A-Z]\.$", chunk)
+    return bool(m) and (m.group(1) or "").strip("“”\"'(),").lower() not in LETTER_LABELS
+
+
 def split_sentences(text: str) -> list[str]:
     out, start = [], 0
     for m in re.finditer(r"[.!?]\s+(?=[A-Z“\"(])", text):
         chunk = text[start:m.end()].strip()
-        if chunk.endswith(ABBREV):
+        if chunk.endswith(ABBREV) or _ends_with_initial(chunk):
             continue
         out.append(chunk)
         start = m.end()
@@ -41,7 +54,8 @@ CROSS_REF = re.compile(r"\bincorporated (herein |into this item [\d.]+ )?by refe
 
 def _sentences(text: str, max_chars: int = 380) -> str:
     """Whole sentences up to max_chars (abbreviations like 'Inc.' are not treated as sentence ends).
-    A sentence longer than max_chars is cut at a word and marked '…'; a quote never ends on ':'."""
+    A sentence longer than max_chars is cut at a word and marked '…'; a quote never ends on ':'.
+    When later sentences are left out, the quote also ends with '…'."""
     sents = split_sentences(re.sub(r"\s+", " ", text).strip())
     out = []
     for s in sents:
@@ -50,12 +64,15 @@ def _sentences(text: str, max_chars: int = 380) -> str:
         out.append(s)
     if out and out[-1].endswith(":") and len(out) > 1:
         out.pop()  # a list introduction ("Among other things, the amendments:") without its list
+    left_out = len(out) < len(sents)
     q = " ".join(out)
     if len(q) > max_chars:
         q = q[:max_chars]
         q = q[:q.rfind(" ")].rstrip(",;: ") + " …"
     if q.endswith(":"):
         q = q[:-1].rstrip() + " …"
+    if left_out and not q.endswith("…"):
+        q += " …"
     return q
 
 
@@ -105,6 +122,9 @@ def registration_quote(paras: list[str]) -> str | None:
     return None
 
 
+RULES = 3  # raise when the quoting rules change: filings saved under older rules are then read again once
+
+
 def quotes_for(filing: dict, fetch) -> dict | None:
     """fetch(url)->html, or None for offline (cache only)."""
     form = filing["form"]
@@ -112,15 +132,21 @@ def quotes_for(filing: dict, fetch) -> dict | None:
         return None
     CACHE.mkdir(parents=True, exist_ok=True)
     path = CACHE / f"{filing['accn']}.json"
-    if path.exists():
-        return json.loads(path.read_text(encoding="utf-8"))
-    if fetch is None:
-        return None
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+        saved = saved if isinstance(saved, dict) else None
+    except ValueError:  # a damaged saved copy counts as missing
+        saved = None
+    if fetch is None or (saved and saved.get("rules") == RULES):
+        return saved
     try:
         paras = html_to_paragraphs(fetch(filing["url"]))
     except Exception as e:
         print(f"!! could not read {filing['accn']} ({e})")
-        return None
+        return saved  # an older copy is better than no quote; tried again next run
     out = {"items": item_quotes(paras)} if form.startswith("8-K") else {"registration": registration_quote(paras)}
+    if saved and (saved.get("items") or saved.get("registration")) and not (out.get("items") or out.get("registration")):
+        return saved  # an odd (empty) page must not replace a good quote; tried again next run
+    out["rules"] = RULES
     path.write_text(json.dumps(out), encoding="utf-8")
     return out

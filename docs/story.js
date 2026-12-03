@@ -419,7 +419,7 @@ function companyListHTML(cos) {
 }
 
 function rowHTML(co) {
-  const st = { latest: co.latest };
+  const st = { latest: co.latest, newer: co.newer };
   const sm = co.summary || {};
   const rev = sm.revenue, ni = sm.netIncome;
   const change = sm.revenueYoy != null ? `<span class="chg-inline">${pct(sm.revenueYoy)} vs a year earlier</span>` : "";
@@ -432,7 +432,7 @@ function rowHTML(co) {
     <span class="r-star">${isFav(co.ticker) ? "★" : ""}</span>
     <span class="r-name"><b>${esc(co.ticker)}</b> <span class="muted">${esc(co.name)}</span>
       ${bigs.length ? `<span class="r-bigs">${bigs.map((b) => `${esc(b.label)} <span class="dir ${b.dir}">${b.dir === "up" ? "↑" : "↓"} ${(b.pct * 100).toFixed(1)}%</span>`).join(" · ")}</span>` : ""}</span>
-    <span class="r-q muted small">${st.latest ? esc(st.latest.label) : ""}${bigBadge ? `<br>${bigBadge}` : ""}</span>
+    <span class="r-q muted small">${st.latest ? esc(st.latest.label) : ""}${st.newer ? `<span class="row-note" title="A newer results filing is out than the figures shown; see the company's page">Newer filing out</span>` : ""}${bigBadge ? `${st.newer ? "" : "<br>"}${bigBadge}` : ""}</span>
     <span class="r-rev"><span class="muted small">Revenue</span> ${rev ? `<b>${esc(fmt(rev.v, "money"))}</b>` : '<span class="nr">Not reported</span>'} ${change}</span>
     <span class="r-ni"><span class="muted small">Net income</span> ${ni ? `<b>${esc(fmt(ni.v, "money"))}</b>` : '<span class="nr">Not reported</span>'} ${note}${stale}</span>
     <span class="r-open">Open →</span></a>`;
@@ -446,7 +446,7 @@ function cardHTML(co) {
       return `<a class="co-card" href="company.html?t=${co.ticker}">
         <div class="co-head"><span class="co-name">${esc(co.name)}</span><span class="co-tkr">${esc(co.ticker)}</span>${isFav(co.ticker) ? '<span class="co-star" title="Favourite">★</span>' : ""}</div>
         <p class="co-about">${co.about?.text ? `“${esc(firstSentences(co.about.text))}”` : `<span class="nr">Business description not available — see the 10-K</span>`}</p>
-        ${st.latest ? `<p class="co-latest">Latest results: <b>${esc(st.latest.label)}</b> (${esc(st.latest.start)} to ${esc(st.latest.end)})</p>` : ""}
+        ${st.latest ? `<p class="co-latest">Latest results: <b>${esc(st.latest.label)}</b> (${esc(st.latest.start)} to ${esc(st.latest.end)})${st.newer ? ` <span class="row-note">Newer results filing out</span>` : ""}</p>` : ""}
         ${grow?.sentences?.[0] ? `<p>${partsText(grow.sentences[0])}</p>` : ""}
         ${prof?.sentences?.[0] ? `<p>${partsText(prof.sentences[0])}</p>` : ""}
         ${prof?.notes?.length ? `<p class="card-note"><b>Note:</b> ${partsText(prof.notes[0])}</p>` : ""}
@@ -466,6 +466,26 @@ const ACCENTS = {
 };
 /* Second line in a two-line chart: validated pairs only (blue+pink, amber+blue, …). */
 const SECOND = { "--s1": "--s5", "--s4": "--s1", "--s5": "--s1", "--s7": "--s4" };
+
+/* A newer results filing is out than the figures on this page (the SEC's figures follow the 10-Q / 10-K). */
+function formHTML(form) {
+  const key = form.startsWith("8-K") ? "form_8k" : form.startsWith("10-K") ? "form_10k" : "form_10q";
+  return termHTML(key, form);
+}
+function newerHTML(st) {
+  const n = st.newer;
+  if (!n) return "";
+  const open = (url, text) => url ? ` (<a href="${esc(url)}" target="_blank" rel="noopener">${text}</a>)` : "";
+  const r = n.release, p = n.report;
+  return `<div class="note" id="newer"><b>A newer company filing about results is out.</b>
+    ${r ? `On ${esc(r.filed)} the company filed an ${formHTML(r.form)}${open(r.url, "open it")} under “Results of Operations and Financial Condition”${open(r.pressUrl, "open the press release")}.
+      This can be full results, early (preliminary) figures or other results information.
+      ${r.quote ? `In the company's own words: “${esc(r.quote)}”` : ""}` : ""}
+    ${p ? `On ${esc(p.filed)} the company filed its ${formHTML(p.form)}${open(p.url, "open it")} for the period ending ${esc(p.period)}; this page does not include those figures yet.` : ""}
+    The financial results below still use <b>${esc(st.latest.label)}</b> (to ${esc(st.latest.end)}). They update once the figures of
+    ${p ? "that report" : `the next quarterly or annual report (${formHTML("10-Q")} or ${formHTML("10-K")})`} are in the SEC data.
+    ${r?.forecast ? `“What does the company expect?” already quotes the newer release.` : ""}</div>`;
+}
 
 /* "At a glance": one short fact line per section, each linking to it (lines are built by scripts/story.py). */
 function glanceHTML(st, co) {
@@ -753,6 +773,7 @@ async function initStory() {
       · <button class="btn btn-info" id="fbtn" title="Automated suggestions — hidden by default">ⓘ Findings (suggestions)</button>
       ${onSite(co.ticker) ? starHTML(co.ticker) : ""}</p>
     ${(SITE?.companies || []).find((c) => c.ticker === co.ticker)?.stale ? `<div class="note">This company's data was not updated in the latest run because it failed a safety check; the information below is from the previous update (${esc(co.updated)}).</div>` : ""}
+    ${newerHTML(st)}
     ${glanceHTML(st, co)}
     <section class="card story" id="about"><div class="q-head"><h2>What does it do?</h2><span class="q-tools"><a class="to-top" href="#glance">↑ Top</a></span></div>${about}</section>
     ${st.latest ? `<p class="latest-line">The answers below use the latest results: <b>${esc(st.latest.label)}</b>

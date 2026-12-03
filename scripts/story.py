@@ -14,6 +14,8 @@ from __future__ import annotations
 import re
 from datetime import date, timedelta
 
+from scripts.filing_text import split_sentences
+
 PLAIN_8K = {
     "1.01": "Signed a major agreement",
     "1.02": "Ended a major agreement",
@@ -738,7 +740,8 @@ def where(why):
 
 
 def build_story(fin: dict, kind: str, filings: list[dict], today: date, quotes: dict | None = None,
-                why: dict | None = None, ins: dict | None = None, val: dict | None = None) -> dict:
+                why: dict | None = None, ins: dict | None = None, val: dict | None = None,
+                results: list[dict] | None = None) -> dict:
     if not fin["quarterly"]:
         return {"sections": []}
     last = fin["quarterly"][-1]
@@ -758,8 +761,77 @@ def build_story(fin: dict, kind: str, filings: list[dict], today: date, quotes: 
         except Exception:  # an optional line: never stop the build
             g = None
         sec["glance"] = _ok(g)
+    try:
+        newer = newer_results(last["end"], results if results is not None else filings, quotes, ins)
+    except Exception as e:  # an optional note: never stop the build
+        print(f"!! newer-filing note skipped ({type(e).__name__}: {e})")
+        newer = None
     return {"latest": {"label": last["label"], "start": last["start"], "end": last["end"]},
+            "newer": newer,
             "bigChanges": big_changes(fin), "sections": sections}
+
+
+REPORT_FORMS = ("10-Q", "10-K", "10-QT", "10-KT")
+ENDED = re.compile(r"\b(?:ended|ending)\s+(?:on\s+)?(?:([a-z]{3,9})\.?\s+(\d{1,2})|(\d{1,2})\s+([a-z]{3,9})\.?),?\s+(\d{4})", re.I)
+MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+
+
+def _days(d: str, n: int) -> str:
+    return (date.fromisoformat(d) + timedelta(days=n)).isoformat()
+
+
+def _periods_named(quote: str | None, filed: str) -> list[str]:
+    """Dates in '… quarter ended October 31, 2026' as ISO dates. Dates after the filing date are forecasts, not results."""
+    out = []
+    for m1, d1, d2, m2, y in ENDED.findall(quote or ""):
+        try:
+            out.append(date(int(y), MONTHS.index((m1 or m2)[:3].lower()) + 1, int(d1 or d2)).isoformat())
+        except ValueError:  # not a month name, or not a real date
+            pass
+    return [d for d in out if d <= filed]
+
+
+def results_candidates(end: str, filings: list[dict]) -> list[dict]:
+    """8-Ks with Item 2.02 (results) that could be about a later period than `end`, newest first."""
+    # the page's period end comes from the figures data; a report's own date can differ by a few days
+    used = min((f["filed"] for f in filings if f["form"] in REPORT_FORMS and f.get("reportDate")
+                and _days(end, -7) <= f["reportDate"] <= _days(end, 7)), default="")
+    # a quarter lasts about 91 days; 80 leaves room for early (preliminary) results and 52/53-week years
+    return sorted((f for f in filings if f["form"] in ("8-K", "8-K/A") and f["filed"] >= _days(end, 80) and f["filed"] > used
+                   and any(i["code"] == "2.02" for i in f.get("items", []))), key=lambda f: f["filed"], reverse=True)
+
+
+def newer_results(end: str, filings: list[dict], quotes: dict | None = None, ins: dict | None = None) -> dict | None:
+    """A results filing (8-K Item 2.02) or a quarterly/annual report newer than the period the page's figures use.
+    The SEC's figures data follows the 10-Q/10-K, which can be filed days or weeks after the earnings release.
+    The period is never guessed: the 8-K's own sentence is quoted instead."""
+    def quote(f):
+        return (((quotes or {}).get(f["accn"]) or {}).get("items") or {}).get("2.02")
+    named, unnamed = [], []
+    for f in results_candidates(end, filings):
+        periods = _periods_named(quote(f), f["filed"])
+        if periods:
+            if max(periods) > _days(end, 7):
+                named.append(f)
+            # else: it is about the period already shown (or an older one)
+        elif f["form"] == "8-K":  # a correction (8-K/A) that names no period may be about the old one
+            unnamed.append(f)
+    rel = (named or unnamed or [None])[0]
+    rep = max((f for f in filings if f["form"] in REPORT_FORMS and f.get("reportDate") and f["reportDate"] > _days(end, 20)),
+              key=lambda f: f["reportDate"], default=None)
+    if not rel and not rep:
+        return None
+    out = {}
+    if rel:
+        g = (ins or {}).get("guidance") or {}
+        same = g.get("accn") == rel["accn"]
+        q = quote(rel)
+        out["release"] = {"filed": rel["filed"], "form": rel["form"], "url": rel.get("url"),
+                          "quote": split_sentences(q)[0] if q else None,
+                          "pressUrl": g.get("url") if same else None, "forecast": bool(same and g.get("text"))}
+    if rep:
+        out["report"] = {"filed": rep["filed"], "form": rep["form"], "url": rep.get("url"), "period": rep["reportDate"]}
+    return out
 
 
 # ---- "At a glance": one short fact line per section, shown at the top of the page --------------------------
