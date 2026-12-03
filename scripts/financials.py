@@ -109,6 +109,7 @@ LABELS = {
     "fcf": "Free cash flow",
     "acquisitions": "Acquisition spending",
     "buybacks": "Share buybacks",
+    "da": "Depreciation and amortization",
     "grossMargin": "Gross margin",
     "operatingMargin": "Operating margin",
     "netMargin": "Net margin",
@@ -263,6 +264,22 @@ def _capex_maps(facts: dict) -> list[tuple[str, dict]]:
     if prod:
         out.append(("PaymentsToAcquireProductiveAssets", prod))
     return out
+
+
+DA_TAGS = ["DepreciationDepletionAndAmortization", "DepreciationAndAmortization", "DepreciationAmortizationAndAccretionNet"]
+
+
+def _da_maps(facts: dict) -> list[tuple[str, dict]]:
+    """Depreciation and amortization: per period the LARGEST of the tags that include amortization (companies sometimes
+    use one tag for a partial footnote line and another for the full cash-flow line). A tag for depreciation only is
+    not used, so EBITDA is never understated by leaving out amortization; such companies show "Not reported"."""
+    maps = [tag_map(facts, t, "USD", False) for t in DA_TAGS]
+    comp: dict = {}
+    for m in maps:
+        for k, f in m.items():
+            if k not in comp or f["v"] > comp[k]["v"]:
+                comp[k] = f
+    return [("da", comp)] if comp else []
 
 
 def _debt_map(facts: dict) -> dict:
@@ -457,6 +474,7 @@ def _fix_outstanding(inst: dict) -> None:
 def extract(facts: dict) -> dict:
     dur_tags = {k: tag_maps(facts, tags, "USD", False) for k, tags in ADDITIVE.items()}
     dur_tags["capex"] = _capex_maps(facts)
+    dur_tags["da"] = _da_maps(facts)
     non_tags = {k: tag_maps(facts, tags, unit, False) for k, (tags, unit) in NON_ADDITIVE.items()}
     dur = {k: merge(v) for k, v in dur_tags.items()}
     nonadd = {k: merge(v) for k, v in non_tags.items()}

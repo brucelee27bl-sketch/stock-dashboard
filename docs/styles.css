@@ -351,3 +351,19 @@ main.has-nav { display: grid; grid-template-columns: 180px minmax(0, 1fr); colum
 a.star.remove { margin-left: 4px; }
 a.star { display: inline-block; white-space: nowrap; margin-top: 4px; }
 @media (max-width: 1000px) { html:has(.sec-nav) { scroll-padding-top: 64px; } }
+ul.checks { padding-left: 18px; } ul.checks li { margin: 6px 0; }
+/* valuation ratio cards */
+.rcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; margin: 8px 0 14px; }
+.rcard { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; background: var(--surface); }
+.rcard h4 { margin: 0 0 4px; font-size: 15px; }
+.rcard .rval { margin: 2px 0 4px; font-size: 22px; font-weight: 700; }
+.rcard .rval .small { font-size: 13px; font-weight: 400; }
+.rrow { border-top: 1px solid var(--grid); margin-top: 8px; padding-top: 6px; }
+.rrow p { margin: 4px 0; }
+.rrow-h { font-size: 13px; color: var(--text-2); font-weight: 600; }
+.rbar { display: flex; align-items: center; gap: 8px; margin: 6px 0 2px; font-size: 12px; color: var(--text-2); }
+.rbar-track { position: relative; flex: 1; height: 12px; background: var(--grid); border-radius: 6px; }
+.rbar-range { position: absolute; top: 0; bottom: 0; background: var(--s7); opacity: .45; border-radius: 6px; }
+.rbar-tick { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--text-2); }
+.rbar-dot { position: absolute; top: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: var(--s1); border: 2px solid var(--surface); }
+@media (max-width: 760px) { .rcards { grid-template-columns: 1fr; } }

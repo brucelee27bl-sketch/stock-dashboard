@@ -138,3 +138,11 @@ def test_form_index_and_preferred_tickers(monkeypatch):
     monkeypatch.setattr(so, "get_json", lambda url: {"0": {"cik_str": 5, "ticker": "abc-pa", "title": "X"},
                                                      "1": {"cik_str": 5, "ticker": "abc", "title": "X"}})
     assert so.listed_companies() == {5: ("ABC", "X")}
+
+
+def test_balance_sheet_figure_from_a_proxy_is_replaced_too():
+    so._concepts.clear()
+    frames = {"data": [{"cik": 7, "val": 9, "accn": "proxy-1", "end": "2025-12-31"}]}
+    concept = {"units": {"USD": [{"end": "2025-12-31", "val": 9000, "accn": "rep-1", "form": "10-K", "filed": "2026-02-01"}]}}
+    get = lambda url: frames if "frames" in url else concept
+    assert so.frame("StockholdersEquity", "CY2025Q4I", set(), get)[7] == {"v": 9000, "accn": "rep-1", "start": None, "end": "2025-12-31"}

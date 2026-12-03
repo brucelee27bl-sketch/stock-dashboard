@@ -16,8 +16,18 @@ Checks (the XBRL data on the cover is sometimes wrong):
 from __future__ import annotations
 
 from datetime import date, timedelta
+from statistics import median
 
 JUMP = 20.0
+IN_LINE = 0.15   # "in line with" = within ±15% of the average
+# (key, name, kind, formula) — every ratio uses the public float, the company's own market value figure
+RATIOS = [("pe", "P/E", "x", "public float ÷ net income of the 12 months to that date"),
+          ("pfcf", "P/FCF", "x", "public float ÷ free cash flow of the 12 months to that date"),
+          ("fcfYield", "FCF yield", "pct", "free cash flow of the 12 months to that date ÷ public float"),
+          ("evEbitda", "EV/EBITDA", "x", "(public float + total debt − cash) ÷ (operating income + depreciation and "
+                                          "amortization) of the 12 months to that date"),
+          ("pb", "P/B", "x", "public float ÷ shareholders' equity at the quarter end")]
+BANK_RATIOS = ("pe", "pb")   # free cash flow and EBITDA say little about lenders
 
 
 def _d(s: str) -> date:
@@ -99,6 +109,7 @@ def float_history(facts: dict, fin: dict, subs: dict) -> tuple[list[dict], list[
 
     # the company's own 12-month figures to that date (Calculated: sum of 4 quarters)
     quarters = fin.get("quarterly", [])
+    never_debt = not any(r.get("values", {}).get("totalDebt") for r in quarters + fin.get("annual", []))
     for h in keep:
         d = _d(h["date"])
         q = next((r for r in reversed(quarters) if r.get("end") and abs((_d(r["end"]) - d).days) <= 10), None)
@@ -113,7 +124,161 @@ def float_history(facts: dict, fin: dict, subs: dict) -> tuple[list[dict], list[
         h["loss"] = bool(ni and ni["v"] < 0)
         h["noProfit"] = bool(ni and ni["v"] == 0)
         h["fcfYield"] = fcf["v"] / h["v"] if fcf else None
+        h["pfcf"] = h["v"] / fcf["v"] if fcf and fcf["v"] > 0 else None
+        v = (q or {}).get("values", {})
+        eq, cash, debt = v.get("equity"), v.get("cash"), v.get("totalDebt")
+        h["pb"] = h["v"] / eq["v"] if eq and eq["v"] > 0 else None
+        oi, da = t.get("operatingIncome"), t.get("da")
+        ebitda = oi["v"] + da["v"] if oi and da else None
+        debt_v = debt["v"] if debt else (0.0 if never_debt else None)
+        ev = h["v"] + debt_v - cash["v"] if cash and debt_v is not None else None
+        h["ebitda"], h["ev"] = ebitda, ev
+        h["evEbitda"] = ev / ebitda if ev is not None and ebitda and ebitda > 0 and ev > 0 else None
+        h["balance"] = {"equity": eq and eq["v"], "cash": cash and cash["v"], "debt": debt_v, "noDebtLine": never_debt,
+                        "p": (eq or cash or {}).get("p")}
     return keep, notes
+
+
+def compare(v: float | None, avg: float | None) -> str | None:
+    """'below' / 'in line with' / 'above' — a plain comparison of two numbers (±15% counts as in line)."""
+    if v is None or not avg or avg <= 0:
+        return None
+    r = v / avg - 1
+    return "in line with" if abs(r) <= IN_LINE else "below" if r < 0 else "above"
+
+
+def own_history(hist: list[dict], kind: str) -> dict:
+    """For each ratio: the latest year's value and the usual level (median) and range of the 5 and 10 years before it
+    (only years where the ratio is meaningful, e.g. not loss years; at least 3 years). `of` = years in the window."""
+    out = {}
+    keys = BANK_RATIOS if kind == "bank" else [k for k, *_ in RATIOS]
+    for key in keys:
+        if not hist:
+            continue
+        last = hist[-1]
+        row = {"latest": {"v": last.get(key), "date": last["date"], "p": last["p"]}}
+        for n in (5, 10):
+            window = hist[-1 - n:-1]
+            vals = [(h["date"], h[key]) for h in window if h.get(key) is not None]
+            if len(vals) >= 3:
+                avg = median(v for _, v in vals)
+                lo, hi, cur = min(v for _, v in vals), max(v for _, v in vals), last.get(key)
+                row[f"own{n}"] = {"n": len(vals), "of": len(window), "avg": avg, "min": lo, "max": hi,
+                                  "from": window[0]["date"][:4], "to": window[-1]["date"][:4], "label": compare(cur, avg),
+                                  "outside": None if cur is None else "below" if cur < lo else "above" if cur > hi else None}
+        out[key] = row
+    return out
+
+
+# ---- Checks alongside the valuation: facts from the filings, each linked to its section --------------------------
+FLAG_ITEMS = {"2.05": "exit or restructuring costs", "4.01": "a change of auditor",
+              "4.02": "earlier financial statements should no longer be relied on"}
+
+
+def _n(f, k="money"):
+    return {"n": f["v"], "k": k, "p": f.get("p") or (f.get("s") or [None])[-1], "c": f.get("c") or False} if f else None
+
+
+def _dir(g, p=None):
+    if g is None:
+        return "no year-earlier figure"
+    if round(g * 1000) == 0:
+        return "unchanged"
+    return {"dir": "up" if g > 0 else "down", "text": f"{'up' if g > 0 else 'down'} {abs(g) * 100:.1f}%", "p": p,
+            "c": "Calculated: change vs the same period a year earlier"}
+
+
+def _trend(fin: dict, key: str, label: str) -> list | None:
+    """'Revenue: $A (FY2023) → $B (FY2024) → $C (FY2025); last 4 quarters vs a year earlier: up 3%, …'"""
+    ann = fin.get("annual", [])[-3:]  # the last 3 fiscal years in a row, "not reported" where missing
+    if not any(a["values"].get(key) for a in ann):
+        return None
+    parts = [f"{label}: "]
+    for i, a in enumerate(ann):
+        parts += ([" → "] if i else []) + ([_n(a["values"][key])] if a["values"].get(key) else ["not reported"]) + [f" ({a['label']})"]
+    qs = fin.get("quarterly", [])[-4:]
+    gs = [(q["label"], (q.get("growth", {}).get(key) or {}).get("yoy"), (q["values"].get(key) or {}).get("p")) for q in qs]
+    if key == "fcf":  # quarterly free cash flow is volatile: the 12-month total is compared instead
+        t, ty = (qs[-1].get("ttm") or {}).get("fcf") if qs else None, None
+        allq = fin.get("quarterly", [])
+        if qs:
+            ya = next((q for q in allq if q["fy"] == qs[-1]["fy"] - 1 and q["q"] == qs[-1]["q"]), None)
+            ty = (ya or {}).get("ttm", {}).get("fcf")
+        if t and ty:
+            parts += ["; last 12 months ", _n(t), ", a year earlier ", _n(ty)]
+        return parts + ["."]
+    if any(g is not None for _, g, _p in gs):
+        parts += ["; each of the last 4 quarters vs a year earlier: "]
+        for i, (lbl, g, p) in enumerate(gs):
+            parts += ([", "] if i else []) + [f"{lbl} ", _dir(g, p)]
+    return parts + ["."]
+
+
+def checks(fin: dict, subs: dict, ins: dict | None, kind: str, today: date | None = None) -> list[dict]:
+    """[{"section": id, "parts": sentence}] — facts only, no conclusion drawn."""
+    today = today or date.today()
+    out = []
+    for key, label, sec in (("revenue", "Revenue", "growing"), ("operatingIncome", "Operating income", "profitable"),
+                            ("fcf", "Free cash flow", "cash")):
+        if kind == "bank" and key == "fcf":
+            continue
+        t = _trend(fin, key, label)
+        if t:
+            out.append({"section": sec, "parts": t})
+    ann = fin.get("annual", [])[-3:]
+    qs = fin.get("quarterly", [])
+    last = qs[-1] if qs else None
+    if any(a["values"].get("netDebt") for a in ann) and kind != "bank":
+        parts = [{"term": "net_debt", "text": "Net debt"}, " (debt minus cash; below zero = more cash than debt): "]
+        for i, a in enumerate(ann):
+            parts += ([" → "] if i else []) + ([_n(a["values"]["netDebt"])] if a["values"].get("netDebt") else ["not reported"]) + [f" ({a['label']})"]
+        if last and last["values"].get("netDebt") and last["label"] != ann[-1]["label"]:
+            parts += [" → ", _n(last["values"]["netDebt"]), f" ({last['label']})"]
+        debt, fcf = (last or {}).get("values", {}).get("totalDebt"), (last or {}).get("ttm", {}).get("fcf")
+        if debt and fcf and fcf["v"] > 0:
+            parts += ["; total debt is ", {"n": debt["v"] / fcf["v"], "k": "x", "p": debt.get("p"),
+                                          "c": "Calculated: total debt ÷ free cash flow of the last 12 months"},
+                      " the last 12 months' free cash flow"]
+        elif debt and fcf:
+            parts += ["; free cash flow over the last 12 months was ", _n(fcf), ", so debt ÷ free cash flow is not meaningful"]
+        out.append({"section": "owes", "parts": parts + ["."]})
+    g = (last or {}).get("growth", {}).get("dilutedShares")
+    if g and g.get("yoy") is not None:
+        out.append({"section": "shares", "parts": [{"term": "diluted_shares", "text": "Diluted share count"},
+                    f" in {last['label']} vs a year earlier: ", _dir(g["yoy"], (last["values"].get("dilutedShares") or {}).get("p")), "."]})
+    t = (last or {}).get("ttm", {})
+    ni, ocf = t.get("netIncome"), t.get("ocf")
+    if ni and ocf and kind != "bank":
+        out.append({"section": "cash", "parts": ["Over the last 12 months: net income ", _n(ni), ", operating cash flow ",
+                    _n(ocf), "; the difference is ", {"n": ocf["v"] - ni["v"], "k": "money", "p": ocf.get("p"),
+                    "c": "Calculated: operating cash flow − net income"},
+                    " (a large gap can come from one-off items or timing; see the sections)."]})
+    tot = ((ins or {}).get("totals") or {}).get("12")
+    if tot:
+        b, sl = tot["buys"], tot["sales"]
+        out.append({"section": "insiders", "parts": [f"Insiders in the last 12 months: {b['count']} open-market purchase"
+                    f"{'s' if b['count'] != 1 else ''}", *([" (", {"n": b["value"], "k": "money", "p": None, "c": "Calculated: sum of the Form 4 values"}, ")"] if b["count"] else []),
+                    f", {sl['count']} open-market sale{'s' if sl['count'] != 1 else ''}",
+                    *([" (", {"n": sl["value"], "k": "money", "p": None, "c": "Calculated: sum of the Form 4 values"}, ")"] if sl["count"] else []), "."]})
+    r = subs.get("filings", {}).get("recent", {})
+    cut = (today - timedelta(days=365)).isoformat()
+    hits = []
+    for i, form in enumerate(r.get("form", [])):
+        if not str(form).startswith("8-K") or r["filingDate"][i] < cut:
+            continue
+        codes = [c.strip() for c in (r.get("items", [""] * (i + 1))[i] or "").split(",")]
+        for c in codes:
+            if c in FLAG_ITEMS:
+                hits.append((r["filingDate"][i], c, r["accessionNumber"][i]))
+    if hits:
+        parts = ["8-K reports in the last 12 months with Item 2.05, 4.01 or 4.02: "]
+        for j, (d, c, a) in enumerate(sorted(hits, reverse=True)):
+            parts += (["; "] if j else []) + [f"{d}, Item {c} ({FLAG_ITEMS[c]}) — ", {"n": 0, "k": "link", "p": a, "c": False, "text": "open the filing"}]
+        out.append({"section": "recent", "parts": parts + ["."]})
+    else:
+        out.append({"section": "recent", "parts": ["No 8-K report in the last 12 months has Item 2.05 (exit or restructuring "
+                    "costs), 4.01 (change of auditor) or 4.02 (earlier statements no longer reliable)."]})
+    return out
 
 
 def live_inputs(fin: dict) -> dict | None:
@@ -135,11 +300,19 @@ def live_inputs(fin: dict) -> dict | None:
     def f(k):
         x = t.get(k)
         return {"v": x["v"], "c": x.get("c")} if x else None
+    v = q.get("values", {})
+    never_debt = not any(r.get("values", {}).get("totalDebt") for r in fin.get("quarterly", []) + fin.get("annual", []))
+    oi, da = t.get("operatingIncome"), t.get("da")
+    bal = lambda k: {"v": v[k]["v"], "p": v[k].get("p")} if v.get(k) else None
     return {"shares": cs["v"], "sharesDate": cs["date"], "sharesAccn": cs.get("p"), "quarter": q["label"],
-            "quarterEnd": q["end"], "revenue": f("revenue"), "netIncome": f("netIncome"), "fcf": f("fcf")}
+            "quarterEnd": q["end"], "revenue": f("revenue"), "netIncome": f("netIncome"), "fcf": f("fcf"),
+            "equity": bal("equity"), "cash": bal("cash"),
+            "debt": bal("totalDebt") or ({"v": 0.0, "none": True} if never_debt else None),
+            "ebitda": {"v": oi["v"] + da["v"], "c": "Calculated: operating income + depreciation and amortization, "
+                       "12 months"} if oi and da else None}
 
 
-def section(facts: dict, fin: dict, subs: dict, kind: str) -> dict:
+def section(facts: dict, fin: dict, subs: dict, kind: str, ins: dict | None = None, today: date | None = None) -> dict:
     hist, notes = float_history(facts, fin, subs)
     s = []
     if hist:
@@ -165,10 +338,13 @@ def section(facts: dict, fin: dict, subs: dict, kind: str) -> dict:
             s.append(parts + [". Because some shares are left out, this is lower than a full price-to-sales "
                               "or price-to-earnings figure would be on that day."])
     return {"id": "valuation", "question": "What is the company valued at?",
-            "terms": ["public_float", "market_cap", "pe_ratio", "ps_ratio", "fcf_yield", "calculated"],
+            "terms": ["public_float", "market_cap", "pe_ratio", "ps_ratio", "pfcf_ratio", "fcf_yield", "ev_ebitda", "pb_ratio",
+                      "net_debt", "calculated"],
             "intro": "Facts only: these figures describe the price the market put on the company — they do not say "
                      "whether that price is high or low.",
             "sentences": s, "floatHistory": hist, "floatNotes": notes, "live": live_inputs(fin),
+            "ratios": own_history(hist, kind), "ratioDefs": [list(r) for r in RATIOS if kind != "bank" or r[0] in BANK_RATIOS],
+            "inLine": IN_LINE, "checks": checks(fin, subs, ins, kind, today),
             "chart": {"title": "Public float each year (market value of shares held by the public, from the 10-K cover)",
                       "type": "bar", "kind": "money",
                       "points": [{"x": h["date"][:4], "y": h["v"], "p": h["p"], "calc": False, "end": h["date"]}

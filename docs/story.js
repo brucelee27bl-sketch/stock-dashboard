@@ -11,6 +11,7 @@ function numText(p) {
   if (p.k === "sharesM") return `about ${Math.round(p.n / 1e6).toLocaleString("en-US")} million`;
   if (p.k === "shares") return Math.round(p.n).toLocaleString("en-US");
   if (p.k === "per") return perDollar(p.n);
+  if (p.k === "link") return p.text || "open the filing";
   return fmt(p.n, ["pct", "x", "eps"].includes(p.k) ? p.k : "money");
 }
 
@@ -32,7 +33,8 @@ function partsHTML(input, cik, showBig = true) {
     }
     if (p.term) { out += termHTML(p.term, p.text); return; }
     if (p.dir) {
-      out += `<span class="dir ${p.dir}">${p.dir === "up" ? "↑" : "↓"} ${esc(p.text)}</span>` +
+      const arrow = `<span class="dir ${p.dir}">${p.dir === "up" ? "↑" : "↓"} ${esc(p.text)}</span>`;
+      out += (p.p ? `<a class="v" href="${secIndex(cik, p.p)}" target="_blank" rel="noopener" title="Open the SEC filing">${arrow}</a>${p.c ? calcBadge(p.c) : ""}` : arrow) +
         (p.big && showBig ? ` <span class="big" title="Changed 20% or more compared with a year earlier">⚡ Big change</span>` : "");
       return;
     }
@@ -208,6 +210,82 @@ function holdersHTML(sec, co) {
   return (rows ? `<div class="table-wrap cmp-wrap stack"><table><thead><tr><th>Holder</th><th>Stake</th><th>Shares</th><th>As of</th><th>Type</th></tr></thead><tbody>${rows}</tbody></table></div>` : "") + older;
 }
 
+/* Valuation ratios as plain-language cards: the latest year (public float, from the 10-K cover) vs the company's own
+   earlier years and vs similar companies. "Lower / about / higher than usual" only compares numbers (±15%); not a verdict. */
+function ratiosHTML(sec, co, sectors) {
+  const defs = sec.ratioDefs || [], R = sec.ratios || {};
+  if (!defs.length || !Object.keys(R).length) return "";
+  const band = sec.inLine || 0.15;
+  const NAMES = { pe: ["Price vs profit", "pe_ratio"], pfcf: ["Price vs spare cash", "pfcf_ratio"], fcfYield: ["Spare cash vs price", "fcf_yield"],
+    evEbitda: ["Whole company (with debt) vs main-business earnings", "ev_ebitda"], pb: ["Price vs book value", "pb_ratio"] };
+  const ind = sectors ? industryFor(co, sectors) : null;
+  const mine = sectors?.companies?.[co.ticker]?.valuation;
+  const peerStat = (key) => {
+    if (!ind) return null;
+    for (const lv of ind.levels) { const st = lv.valuation?.[key]; if (st && st.median != null) return { ...st, level: lv }; }
+    return null;
+  };
+  const cmp = (v, avg) => (v == null || !avg || avg <= 0) ? null : Math.abs(v / avg - 1) <= band ? "in line with" : v < avg ? "below" : "above";
+  const word = { below: "Lower than usual", "in line with": "About usual", above: "Higher than usual" };
+  const ownWord = (o) => o.outside === "below" ? `Lower than in any of those years` : o.outside === "above" ? `Higher than in any of those years`
+    : word[o.label] || "No comparison (the usual level is zero or below)";
+  const pword = { below: "Lower than similar companies", "in line with": "About the same as similar companies", above: "Higher than similar companies" };
+  const show = (v, kind) => kind === "pct" ? fmt(v, "pct") : `${v.toFixed(1).replace("-", "−")}×`;
+  // one plain sentence: what the number means in dollars
+  const plain = (key, v) => ({
+    pe: `The shares held by the public were valued at about ${perDollar(v)} for each $1 of profit over 12 months.`,
+    pfcf: `The shares held by the public were valued at about ${perDollar(v)} for each $1 of spare cash (free cash flow) over 12 months.`,
+    fcfYield: v >= 0 ? `For each $100 the public's shares were worth, the business produced about ${fmt(v * 100, "eps")} of spare cash over 12 months.`
+      : `The business used more cash than it brought in over 12 months (free cash flow below zero).`,
+    evEbitda: `The public's shares plus the company's debt, minus its cash, came to about ${perDollar(v)} for each $1 the main business earned before interest, taxes, depreciation and amortization.`,
+    pb: `The shares held by the public were valued at about ${perDollar(v)} for each $1 of shareholders' equity on the balance sheet.`,
+  }[key]);
+  // a bar from low to high with the company's dot (and, for peers, the median as a tick)
+  const bar = (lo, hi, dot, tick, label) => {
+    const a = Math.min(lo, dot, tick ?? dot), b = Math.max(hi, dot, tick ?? dot), span = b - a || 1;
+    const pos = (x) => `${(((x - a) / span) * 92 + 4).toFixed(1)}%`;
+    return `<div class="rbar" role="img" aria-label="${esc(label)}"><span class="rbar-lo">low</span><span class="rbar-track">
+      <i class="rbar-range" style="left:${pos(lo)};width:calc(${pos(hi)} - ${pos(lo)})"></i>${tick != null ? `<i class="rbar-tick" style="left:${pos(tick)}"></i>` : ""}
+      <i class="rbar-dot" style="left:${pos(dot)}"></i></span><span class="rbar-hi">high</span></div>`;
+  };
+  const cards = defs.map(([key, , kind, formula]) => {
+    const r = R[key] || {}, last = r.latest || {}, [title, term] = NAMES[key];
+    if (last.v == null) return `<div class="rcard"><h4>${termHTML(term, title)}</h4><p class="nr">Not shown: the figure it divides by was zero or below, or is not reported.</p></div>`;
+    const o5 = r.own5, o10 = r.own10, ps = peerStat(key), mv = mine?.[key];
+    const own = o5 || o10;
+    const ownLine = own ? `<div class="rrow"><div class="rrow-h">Its own earlier years, ${esc(own.from)}–${esc(own.to)}${own.n < own.of ? ` <span class="muted small">(${own.n} of ${own.of} years have this ratio; the others had a loss or no figure)</span>` : ""}</div>
+        ${bar(own.min, own.max, last.v, own.avg, `${show(last.v, kind)} compared with its range of ${show(own.min, kind)} to ${show(own.max, kind)}, usual level ${show(own.avg, kind)}`)}
+        <p><b>${esc(ownWord(own))}</b> <span class="muted">— usual (middle) level ${esc(show(own.avg, kind))}, range ${esc(show(own.min, kind))} to ${esc(show(own.max, kind))}</span>${calcBadge(`Calculated: the middle value (median) of this ratio in the ${own.n} years before the latest with a figure (${own.from}–${own.to}), each on the same public-float basis. "About usual" = within ±${Math.round(band * 100)}% of it.`)}</p>
+        ${o5 && o10 && o10.n > o5.n ? `<p class="small muted">Over ${esc(o10.from)}–${esc(o10.to)} (${o10.n} years with a figure): ${esc(ownWord(o10).toLowerCase())}, usual level ${esc(show(o10.avg, kind))}.</p>` : ""}</div>`
+      : `<div class="rrow"><div class="rrow-h">Its own past</div><p class="muted">Fewer than 3 earlier years with this figure.</p></div>`;
+    const peerLine = !sectors ? `<div class="rrow"><div class="rrow-h">Similar companies</div><p class="muted">Loading…</p></div>`
+      : !ps || mv == null ? `<div class="rrow"><div class="rrow-h">Similar companies</div><p class="muted">${!ps ? "Not enough similar companies with this figure." : `Not available for ${esc(co.ticker)} on the comparison basis.`}</p></div>`
+      : `<div class="rrow"><div class="rrow-h">Similar companies <span class="muted small">(${ps.n} in ${esc(ps.level.label)})</span></div>
+        ${bar(ps.p25, ps.p75, mv, ps.median, `${co.ticker} ${show(mv, kind)}; middle half of similar companies ${show(ps.p25, kind)} to ${show(ps.p75, kind)}; median ${show(ps.median, kind)}`)}
+        <p><b>${esc(pword[cmp(mv, ps.median)] || "No comparison (the median is zero or below)")}</b> <span class="muted">— on a calendar-${sectors.valuationYear} basis, the same for every company: ${esc(co.ticker)} ${esc(show(mv, kind))}, median ${esc(show(ps.median, kind))}; the shaded part is the middle half of them</span>${calcBadge(`Calculated: each company's public float (10-K cover, during ${sectors.valuationYear}) with its calendar-year ${sectors.valuationYear} figures — the same basis for ${co.ticker} and the ${ps.n} companies in ${ps.level.label} (SEC codes ${ps.level.range}). "About the same" = within ±${Math.round(band * 100)}% of the median.`)}</p></div>`;
+    return `<div class="rcard"><h4>${termHTML(term, title)} <span class="muted small">(${esc(defs.find((d) => d[0] === key)[1])})</span></h4>
+      <p class="rval"><a class="v" href="${secIndex(co.cik, last.p)}" target="_blank" rel="noopener">${esc(show(last.v, kind))}</a>${calcBadge(`Calculated: ${formula}. Public float on ${last.date} (10-K cover).`)}
+        <span class="small muted">on ${esc(last.date)}</span></p>
+      <p>${esc(plain(key, last.v))}</p>${ownLine}${peerLine}</div>`;
+  }).join("");
+  return `<h3 class="sub-q">Valuation ratios — compared with its own past and with similar companies</h3>
+    <p class="small muted">"Lower" or "higher than usual" only compares numbers; it does not mean good or bad — a ratio is often low or high for a reason
+      (for example the market expects profits to fall or to grow). The dot is the company; the shaded part is its own range, or the middle half of similar companies.
+      All use the public float from the 10-K cover (once a year), which leaves out shares held by insiders and other affiliates — so a company
+      with large insider holdings shows lower ratios than one without. The grey tick is the usual level (its own) or the median (similar companies).${sec.bank ? " For banks and lenders only P/E and P/B are shown." : ""}</p>
+    <div class="rcards">${cards}</div>`;
+}
+
+/* Facts to read next to the valuation (each links to its section); no conclusion is drawn. */
+function checksHTML(sec, co, st) {
+  const c = sec.checks || [];
+  if (!c.length) return "";
+  const has = (id) => st.sections.some((s) => s.id === id);
+  return `<h3 class="sub-q">Checks alongside the valuation</h3>
+    <p class="small muted">Facts from the filings that are often read together with valuation ratios. They are not a verdict.</p>
+    <ul class="checks">${c.map((x) => `<li>${partsHTML(x.parts, co.cik, false)}${has(x.section) ? ` <a class="small" href="#${esc(x.section)}">See section →</a>` : ""}</li>`).join("")}</ul>`;
+}
+
 /* Yearly public float (SEC, 10-K cover) with the company's own 12-month figures to that date. */
 function floatHTML(sec, co) {
   const h = sec.floatHistory || [];
@@ -313,8 +391,21 @@ function initLive(sec, co, root) {
         fcf == null ? "Free cash flow is not reported in the filing data."
           : fcf >= 0 ? `For every $100 the company is valued at, its business produced about ${esc(fmt(fy * 100, "eps"))} of spare cash in the 12 months to ${qtr}.`
           : `In the 12 months to ${qtr}, the cash from the business did not cover its spending on equipment and property (free cash flow ${esc(fmt(fcf, "money"))}), so there was no spare cash.`, `free cash flow of the 12 months to ${esc(inp.quarter)} ÷ market value`)}
+      ${sec.bank ? "" : line("P/FCF", "pfcf_ratio", fcf > 0 ? esc(fmt(mcap / fcf, "x")) + " " + C("market value ÷ free cash flow") : fcf == null ? "Not reported" : "Not meaningful (no spare cash)",
+        fcf > 0 ? `At today's price, the company is valued at about ${per(mcap / fcf)} for every $1 of spare cash its business produced in the 12 months to ${qtr}.` : "Free cash flow was not above zero, so there is no P/FCF.",
+        `market value ÷ free cash flow of the 12 months to ${esc(inp.quarter)}`)}
+      ${sec.bank ? "" : (() => {
+        const ev = inp.cash && inp.debt ? mcap + inp.debt.v - inp.cash.v : null, eb = inp.ebitda?.v;
+        const ok = ev != null && eb > 0 && ev > 0;
+        return line("EV/EBITDA", "ev_ebitda", ok ? esc(fmt(ev / eb, "x")) + " " + C("(market value + total debt − cash) ÷ EBITDA") : "Not reported or not meaningful",
+          ok ? `Market value plus debt minus cash is about ${per(ev / eb)} for every $1 of EBITDA in the 12 months to ${qtr}.` : "EBITDA, debt or cash is missing, or EBITDA or the value with debt was not above zero.",
+          `(market value + total debt ${inp.debt?.none ? "(no borrowings line: counted as none) " : ""}− cash at the end of ${esc(inp.quarter)}) ÷ (operating income + depreciation and amortization, 12 months)`);
+      })()}
+      ${line("P/B", "pb_ratio", inp.equity?.v > 0 ? esc(fmt(mcap / inp.equity.v, "x")) + " " + C("market value ÷ shareholders' equity") : "Not reported or not meaningful",
+        inp.equity?.v > 0 ? `At today's price, the company is valued at about ${per(mcap / inp.equity.v)} for every $1 of shareholders' equity on its balance sheet at the end of ${qtr}.` : "Shareholders' equity is missing or not above zero.",
+        `market value ÷ shareholders' equity at the end of ${esc(inp.quarter)}`)}
       </tbody></table></div>
-      <p class="small muted">Facts only — these numbers do not say whether the share is cheap or expensive.
+      <p class="small muted">Facts only — these numbers do not say whether the share is cheap or expensive. Today's ratios use the full market value, so they are not compared with the yearly ratios above (which use the public float).
         <button class="btn" id="live-rm">Remove key from this browser</button></p></div>`;
     $("#live-rm", root).onclick = () => { localStorage.removeItem(LIVE_KEY); draw(); };
     if (open) timer = setTimeout(draw, 60000); else waitForOpen();
@@ -914,7 +1005,8 @@ async function initStory() {
       if (sec.quotes?.length) body += sec.quotes.map(quoteHTML).join("");
       if (sec.trades) body += tradesHTML(sec, co);
       if (sec.holders || sec.olderHolderFilings) body += holdersHTML(sec, co);
-      if (sec.id === "valuation") body += `<p><button class="btn btn-info" data-val-help>ⓘ How to read these numbers</button></p><div id="live-root"></div>` + floatHTML(sec, co);
+      if (sec.id === "valuation") body += `<p><button class="btn btn-info" data-val-help>ⓘ How to read these numbers</button></p>
+        <div id="val-ratios">${ratiosHTML(sec, co, null)}</div>${checksHTML(sec, co, st)}<div id="live-root"></div>` + floatHTML(sec, co);
       if (sec.changes) body += changesHTML(sec.changes);
       if (!sents.length && !sec.quotes?.length && sec.id !== "valuation") body += `<p class="nr">Not reported in the filing data.</p>`;
       if (sec.footnote) body += `<p class="small muted">${esc(sec.footnote)}</p>`;
@@ -963,6 +1055,7 @@ async function initStory() {
 
   const sectors = await load("data/sectors.json").catch(() => null);
   initIndustry(co, sectors);
+  if (vsec && $("#val-ratios")) $("#val-ratios").innerHTML = ratiosHTML(vsec, co, sectors);
   initCompare(co, sectors);
   $("#ind-words").onclick = () => wordsDialog("How does it compare with its industry?", ["industry_median", "middle_half", "sic", "calculated"]);
 

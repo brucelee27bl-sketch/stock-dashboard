@@ -177,7 +177,8 @@ def level_metrics(ciks: set[int], figs: dict[int, dict[int, dict]], years: list[
     return per_metric
 
 
-def build(tracked: dict[str, dict], levels: dict[str, list[dict]], figs: dict[int, dict[int, dict]]) -> dict:
+def build(tracked: dict[str, dict], levels: dict[str, list[dict]], figs: dict[int, dict[int, dict]],
+          val: dict[int, dict] | None = None, val_year: int | None = None) -> dict:
     """tracked: {ticker: {"cik", "sic", "sicDescription"}}; levels: {sic: [{"label", "range", "level", "ciks"}, …]}
     (exact industry first, then broader groups); figs from company_figures().
     For each measure and year the site shows the most specific level with at least MIN_COMPANIES companies."""
@@ -186,18 +187,99 @@ def build(tracked: dict[str, dict], levels: dict[str, list[dict]], figs: dict[in
     for sic, lv in levels.items():
         sectors[sic] = {"name": lv[0]["label"], "levels": [
             {"level": x["level"], "label": x["label"], "range": x["range"], "companiesListed": len(x["ciks"]),
-             "metrics": level_metrics(x["ciks"], figs, years)} for x in lv]}
+             "metrics": level_metrics(x["ciks"], figs, years),
+             "valuation": {k: summarise([val[c][k] for c in x["ciks"] if c in val and val[c].get(k) is not None])
+                           for k in VAL_KEYS} if val else None} for x in lv]}
     for t, info in tracked.items():
         vals: dict = {m: {} for m in METRICS}
         for y in years:
             r = ratios(figs[y].get(info["cik"], {}), figs[y - 1].get(info["cik"]))
             for m, f in r.items():
                 vals[m][str(y)] = f
-        companies[t] = {"sic": info["sic"], "values": vals}
+        companies[t] = {"sic": info["sic"], "values": vals, "valuation": (val or {}).get(info["cik"])}
     now = datetime.now(timezone.utc)
     incomplete = [str(y) for y in years if (now.year, now.month) < (y + 1, 4)]  # most companies file by the end of March
     return {"updated": now.strftime("%Y-%m-%d %H:%M UTC"), "years": [str(y) for y in years], "incompleteYears": incomplete,
-            "minCompanies": MIN_COMPANIES, "sectors": sectors, "companies": companies}
+            "minCompanies": MIN_COMPANIES, "sectors": sectors, "companies": companies, "valuationYear": val_year}
+
+
+# ---- valuation ratios of the companies in an industry (peers), from the public float ------------------------------
+VAL_KEYS = ["pe", "pfcf", "fcfYield", "evEbitda", "pb"]
+
+
+def _first(frames: list[dict]) -> dict:
+    """{cik: fact} taking, per company, the first tag (in priority order) that has a figure."""
+    out: dict = {}
+    for fr in reversed(frames):
+        out.update(fr)
+    return out
+
+
+def valuation_values(year: int, reports: set | None, only: set | None, fr=None, floats: dict | None = None) -> dict[int, dict]:
+    """{cik: {"pe", "pfcf", "fcfYield", "evEbitda", "pb", "float", "floatDate"}} for calendar year `year`: the public
+    float stated on the company's 10-K cover during that year ÷ its figures for that calendar year (balance sheet at
+    the year end). The same basis for every company, so the company and its peers are compared like with like.
+    `floats`: {cik: {"v", "end"}} corrected cover figures for the site's own companies (the company page fixes a
+    cover date the filing data got wrong), used instead of the SEC's frame for those companies."""
+    if fr is None:
+        from scripts import sector_overview as so
+        fr = lambda tag, period: so.frame(tag, period, reports, only=only)
+    flt: dict = {}
+    for q in range(1, 5):  # the cover date is the end of the company's second fiscal quarter, any month
+        for cik, f in fr("EntityPublicFloat", f"CY{year}Q{q}I").items():
+            if cik not in flt or f["end"] > flt[cik]["end"]:
+                flt[cik] = f
+    for cik, f in (floats or {}).items():
+        flt[cik] = f
+    y, i = f"CY{year}", f"CY{year}Q4I"
+    ni = _first([fr(t, y) for t in ("NetIncomeLoss", "NetIncomeLossAvailableToCommonStockholdersBasic", "ProfitLoss")])
+    ocf = fr("NetCashProvidedByUsedInOperatingActivities", y)
+    capex = _first([fr(t, y) for t in ("PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets")])
+    oi = fr("OperatingIncomeLoss", y)
+    da: dict = {}
+    for t in ("DepreciationDepletionAndAmortization", "DepreciationAndAmortization", "DepreciationAmortizationAndAccretionNet"):
+        for cik, f in fr(t, y).items():  # the largest figure that includes amortization (as on the company pages)
+            if cik not in da or f["v"] > da[cik]["v"]:
+                da[cik] = f
+    eq = _first([fr(t, i) for t in ("StockholdersEquity", "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest")])
+    cash = _first([fr(t, i) for t in ("CashAndCashEquivalentsAtCarryingValue", "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents")])
+    debt_tags = {t: fr(t, i) for t in ("DebtLongtermAndShorttermCombinedAmount", "LongTermDebt", "LongTermDebtNoncurrent",
+                                       "LongTermDebtCurrent", "DebtCurrent", "LongTermDebtAndCapitalLeaseObligations",
+                                       "LongTermDebtAndCapitalLeaseObligationsCurrent", "ConvertibleNotesPayable",
+                                       "ConvertibleNotesPayableCurrent", "ShortTermBorrowings")}
+    out = {}
+    for cik, f in flt.items():
+        v = f["v"]
+        if not v or v <= 0:
+            continue
+        g = lambda m: (m.get(cik) or {}).get("v")
+        d = debt_tags  # the same recipe as total debt on the company pages (scripts/financials._debt_map)
+        if cik in d["DebtLongtermAndShorttermCombinedAmount"]:
+            debt = g(d["DebtLongtermAndShorttermCombinedAmount"])
+        else:
+            if cik in d["LongTermDebt"]:
+                debt = g(d["LongTermDebt"])
+            elif cik in d["LongTermDebtNoncurrent"]:
+                debt = g(d["LongTermDebtNoncurrent"]) + (g(d["LongTermDebtCurrent"]) or g(d["DebtCurrent"]) or 0)
+            elif cik in d["LongTermDebtAndCapitalLeaseObligations"]:
+                debt = g(d["LongTermDebtAndCapitalLeaseObligations"]) + (g(d["LongTermDebtAndCapitalLeaseObligationsCurrent"]) or 0)
+            elif cik in d["ConvertibleNotesPayable"]:
+                debt = g(d["ConvertibleNotesPayable"]) + (g(d["ConvertibleNotesPayableCurrent"]) or 0)
+            elif cik in d["DebtCurrent"]:
+                debt = g(d["DebtCurrent"])
+            else:
+                debt = None if cik not in d["ShortTermBorrowings"] else 0.0  # no borrowings line: unknown, no EV
+            if debt is not None:
+                debt += g(d["ShortTermBorrowings"]) or 0
+        n, o, c, e, k = g(ni), g(ocf), g(capex), g(eq), g(cash)
+        fcf = o - c if o is not None and c is not None else None
+        ebitda = g(oi) + g(da) if g(oi) is not None and g(da) is not None else None
+        ev = v + debt - k if k is not None and debt is not None else None
+        out[cik] = {"float": v, "floatDate": f["end"],
+                    "pe": v / n if n and n > 0 else None, "pfcf": v / fcf if fcf and fcf > 0 else None,
+                    "fcfYield": fcf / v if fcf is not None else None, "pb": v / e if e and e > 0 else None,
+                    "evEbitda": ev / ebitda if ev and ev > 0 and ebitda and ebitda > 0 else None}
+    return out
 
 
 def own_filing_links(data: dict) -> None:
@@ -256,6 +338,22 @@ def merge_blocked(new: dict, old: dict, blocked: set[str], today: str) -> dict:
 
 
 # ---- entry --------------------------------------------------------------------------------------
+def site_floats(tracked: dict, year: int) -> dict[int, dict]:
+    """The site's own companies' cover figures for `year`, as checked and corrected on their company pages."""
+    out = {}
+    for t, info in tracked.items():
+        p = ROOT / "docs" / "data" / f"{t}.json"
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            sec = next(s for s in d["story"]["sections"] if s["id"] == "valuation")
+        except (OSError, ValueError, KeyError, StopIteration):
+            continue
+        hits = [h for h in sec.get("floatHistory") or [] if h["date"].startswith(str(year))]
+        if hits:
+            out[info["cik"]] = {"v": hits[-1]["v"], "accn": hits[-1]["p"], "end": hits[-1]["date"], "start": None}
+    return out
+
+
 def tracked_companies() -> dict[str, dict]:
     out = {}
     for t in fetch_raw.load_tickers():
@@ -301,8 +399,11 @@ def main(argv: list[str]) -> int:
     # statement's copy, with another scale or sign), for the companies actually used above
     from scripts.sector_overview import report_accessions
     used = {c for lv in levels.values() for x in lv for c in x["ciks"]} | {t["cik"] for t in tracked.values()}
-    figs = company_figures(years, report_accessions(years[0], datetime.now(timezone.utc).date()), used)
-    data = build(tracked, levels, figs)
+    reports = report_accessions(years[0], datetime.now(timezone.utc).date())
+    figs = company_figures(years, reports, used)
+    val_year = years[-1] if (datetime.now(timezone.utc).year, datetime.now(timezone.utc).month) >= (years[-1] + 1, 4) else years[-2]
+    val = valuation_values(val_year, reports, used, floats=site_floats(tracked, val_year))
+    data = build(tracked, levels, figs, val, val_year)
     own_filing_links(data)
     old = json.loads(OUT.read_text(encoding="utf-8")) if OUT.exists() else None
     problems = safe_to_publish(data, old)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 ADDITIVE_KEYS = ["revenue", "grossProfit", "operatingIncome", "pretaxIncome", "incomeTax", "netIncome",
                  "netInterestIncome", "noninterestIncome", "ocf", "capex", "fcf",
-                 "acquisitions", "buybacks", "debtIssued", "debtRepaid", "dividends", "restructuring"]
+                 "acquisitions", "buybacks", "debtIssued", "debtRepaid", "dividends", "restructuring", "da"]
 GROWTH_KEYS = ADDITIVE_KEYS + ["epsDiluted", "dilutedShares", "cash", "totalDebt", "equity",
                                "sharesOutstanding", "deposits", "loansHeldForSale", "loansHeldForInvestment"]
 

@@ -138,7 +138,7 @@ def build_company(ticker, meta, today, now, offline, new_since):
         print(f"!! {ticker}: insider/holder data skipped ({type(e).__name__}: {e})")
         ins = None
     try:
-        val = valuation_section(facts, fin, subs, kind)
+        val = valuation_section(facts, fin, subs, kind, ins, today)
     except Exception as e:  # extra section: never blocks the company's page
         print(f"!! {ticker}: valuation section skipped ({type(e).__name__}: {e})")
         val = None

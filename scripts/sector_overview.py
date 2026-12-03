@@ -42,7 +42,7 @@ OCF_TAG = "NetCashProvidedByUsedInOperatingActivities"
 # first found. Company pages may also add software purchases, so their free cash flow can differ slightly.
 CAPEX_TAGS = ["PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets"]
 FSDS_PAGE = "https://www.sec.gov/data-research/sec-markets-data/financial-statement-data-sets"
-FRAMES = "https://data.sec.gov/api/xbrl/frames/us-gaap/{tag}/USD/{period}.json"
+FRAMES = "https://data.sec.gov/api/xbrl/frames/{tax}/{tag}/USD/{period}.json"
 # first tag found wins, in the same order as the company pages (scripts/financials.py)
 OTHER_TAGS = {"netIncome": ["NetIncomeLoss", "NetIncomeLossAvailableToCommonStockholdersBasic", "ProfitLoss"],
               "operatingIncome": ["OperatingIncomeLoss"]}
@@ -216,7 +216,7 @@ def report_accessions(first_year: int, today: date, fetch=None) -> set[str]:
 
 
 # ---- figures ------------------------------------------------------------------------------------
-CONCEPT = "https://data.sec.gov/api/xbrl/companyconcept/CIK{cik:010d}/us-gaap/{tag}.json"
+CONCEPT = "https://data.sec.gov/api/xbrl/companyconcept/CIK{cik:010d}/{tax}/{tag}.json"
 _concepts: dict[tuple[int, str], list] = {}
 STATS = {"replaced": 0, "dropped": 0}
 
@@ -231,6 +231,13 @@ PARALLEL = 4            # lookups at the same time
 SPACING = 0.13          # at least this many seconds between request starts (under the SEC's 10 per second)
 
 
+def _tax(tag: str) -> str:
+    return "dei" if tag in DEI_TAGS else "us-gaap"
+
+
+DEI_TAGS = {"EntityPublicFloat"}
+
+
 def _load_concept(cik: int, tag: str, get=None) -> None:
     """Fetch one company's figures for one tag into the cache, keeping to the SEC's request rate across threads."""
     if (cik, tag) in _concepts:
@@ -241,7 +248,7 @@ def _load_concept(cik: int, tag: str, get=None) -> None:
         _next_slot[0] = start + SPACING
     time.sleep(max(0.0, start - now))
     try:
-        data = (get or get_json)(CONCEPT.format(cik=cik, tag=tag))
+        data = (get or get_json)(CONCEPT.format(cik=cik, tax=_tax(tag), tag=tag))
         _concepts[(cik, tag)] = data.get("units", {}).get("USD", [])
     except urllib.error.HTTPError as e:
         if e.code != 404:
@@ -256,12 +263,12 @@ def report_value(cik: int, tag: str, start: str, end: str, reports: set[str], ge
     SEC data for this one tag. None if no report states it."""
     key = (cik, tag)
     _load_concept(cik, tag, get)
-    hits = [f for f in _concepts[key] if f.get("start") and (f.get("form") in FIGURE_FORMS or f.get("accn") in reports)
-            and _days(f["start"], start) <= 3 and _days(f["end"], end) <= 3]
+    hits = [f for f in _concepts[key] if (f.get("form") in FIGURE_FORMS or f.get("accn") in reports)
+            and _days(f["end"], end) <= 3 and (_days(f["start"], start) <= 3 if start and f.get("start") else not start and not f.get("start"))]
     if not hits:
         return None
     f = max(hits, key=lambda f: f.get("filed", ""))
-    return {"v": f["val"], "accn": f["accn"], "start": f["start"], "end": f["end"]}
+    return {"v": f["val"], "accn": f["accn"], "start": f.get("start"), "end": f["end"]}
 
 
 def frame(tag: str, period: str, reports: set[str] | None = None, get=None, only: set[int] | None = None) -> dict[int, dict]:
@@ -272,14 +279,14 @@ def frame(tag: str, period: str, reports: set[str] | None = None, get=None, only
     10-K / 10-Q, or left out when no report states it. `only`: the companies that are used at all (others are skipped,
     so no time is spent checking their figures)."""
     try:
-        data = (get or get_json)(FRAMES.format(tag=tag, period=period))
+        data = (get or get_json)(FRAMES.format(tax=_tax(tag), tag=tag, period=period))
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return {}
         raise
     rows = [r for r in data.get("data", []) if only is None or int(r["cik"]) in only]
     if reports is not None:  # look up the companies' own report figures first, a few at a time
-        need = {int(r["cik"]) for r in rows if r["accn"] not in reports and r.get("start") and r.get("end")}
+        need = {int(r["cik"]) for r in rows if r["accn"] not in reports and r.get("end")}
         pool = ThreadPoolExecutor(PARALLEL)
         try:
             list(pool.map(lambda c: _load_concept(c, tag, get), sorted(need)))
@@ -289,7 +296,7 @@ def frame(tag: str, period: str, reports: set[str] | None = None, get=None, only
     for r in rows:
         cik, f = int(r["cik"]), {"v": r["val"], "accn": r["accn"], "start": r.get("start"), "end": r.get("end")}
         if reports is not None and f["accn"] not in reports:
-            f = report_value(cik, tag, f["start"], f["end"], reports, get) if f["start"] and f["end"] else None
+            f = report_value(cik, tag, f["start"], f["end"], reports, get) if f["end"] else None
             STATS["replaced" if f else "dropped"] += 1
             if not f:
                 continue
@@ -511,7 +518,7 @@ def build(today: date, sics=None, figures=None, with_finder: bool = False):
     overview = {"updated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), "sectors": [ALL, *SECTORS],
             "periods": periods, "minCompanies": MIN_COMPANIES, "big": BIG, "data": data,
             "sources": {"industryCodes": FSDS_PAGE, "figures": "https://www.sec.gov/search-filings/edgar-application-programming-interfaces",
-                        "example": FRAMES.format(tag="NetIncomeLoss", period=periods[0]["id"])},
+                        "example": FRAMES.format(tax="us-gaap", tag="NetIncomeLoss", period=periods[0]["id"])},
             "companiesWithCode": len(sics)}
     return (overview, finder) if with_finder else overview
 
