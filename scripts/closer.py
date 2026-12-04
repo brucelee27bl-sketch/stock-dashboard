@@ -41,7 +41,7 @@ def _run(qs, test):
 
 
 def closer_look(fin: dict, kind: str, ins: dict | None, val: dict | None, subs: dict, today: date,
-                why: dict | None = None) -> list[dict]:
+                why: dict | None = None, guidance_rows: list | None = None) -> list[dict]:
     """[{"section", "parts"}] in a fixed order. Empty when none of the rules applies."""
     out = []
     qs = fin.get("quarterly", [])
@@ -120,6 +120,16 @@ def closer_look(fin: dict, kind: str, ins: dict | None, val: dict | None, subs: 
     for d, c, a in sorted(flagged_8k(subs, today), reverse=True):
         out.append({"id": f"8k-{a}-{c}", "section": "recent", "parts": [f"8-K report filed {d}: Item {c} ({FLAG_ITEMS[c]}) — ",
                     {"n": 0, "k": "link", "p": a, "c": False, "text": "open the filing"}, "."]})
+    # 7a. the latest reported period's revenue was outside the company's own outlook range
+    tr = [t for t in guidance_rows or [] if t.get("result")]
+    same_kind = [t for t in tr[1:] if tr and t["period"].startswith("Q") == tr[0]["period"].startswith("Q") and t["period"] != tr[0]["period"]]
+    # only when it differs from the period before (a company that is usually above its range is not flagged every time)
+    if tr and tr[0]["result"] != "within" and (not same_kind or same_kind[0]["result"] != tr[0]["result"]):
+        g = tr[0]
+        out.append({"id": f"guidance-{g['period']}-{g['result']}", "section": "guidance", "parts": [
+            f"Revenue for {g['period']} (", {"n": g["actual"]["v"], "k": "money", "p": g["actual"].get("p"), "c": g["actual"].get("c") or False},
+            f") was {g['result']} the range the company itself gave in its earnings release of {g['filed']} (",
+            {"n": g["low"], "k": "money", "p": g.get("accn"), "c": False}, " to ", {"n": g["high"], "k": "money", "p": g.get("accn"), "c": False}, ")."]})
     # 7b. the latest 10-K added several new risk headings (Item 1A)
     r = (why or {}).get("risks") or {}
     if (r.get("addedCount") or 0) >= 3:

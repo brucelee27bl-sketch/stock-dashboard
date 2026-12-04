@@ -156,7 +156,8 @@ def build_company(ticker, meta, today, now, offline, new_since):
     story = build_story(fin, kind, filings, today, quotes, why, ins, val, results)
     closer_hist = None
     try:
-        story["closer"] = closer_look(fin, kind, ins, val, subs, today, why)
+        g_rows = next((s.get("track") for s in story["sections"] if s["id"] == "guidance"), None)
+        story["closer"] = closer_look(fin, kind, ins, val, subs, today, why, g_rows)
         cpath = DOCS / "closer" / f"{ticker}.json"
         old_c = json.loads(cpath.read_text(encoding="utf-8")) if cpath.exists() else None
         risks_read = bool((why or {}).get("risks")) and not why["risks"].get("downloadFailed")  # only a failed download is "not checked"

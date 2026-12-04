@@ -522,10 +522,24 @@ def recent(filings, today: date, quotes: dict | None = None, days: int = 90):
 
 
 # ---- Phase 2: insiders, large shareholders, guidance (see scripts/insiders.py) --------------------------
-def guidance_section(ins: dict | None):
+def guidance_section(ins: dict | None, fin: dict | None = None):
     g = (ins or {}).get("guidance")
     if not g or not g.get("url"):
-        return None
+        g = next((h for h in (ins or {}).get("guidanceHistory") or [] if h.get("url")), None)  # an earlier release
+        if not g:
+            return None
+    sec = _guidance_quote(g)
+    try:
+        from scripts.guidance import track
+        rows = track((ins or {}).get("guidanceHistory") or [], fin or {})
+    except Exception:  # an optional table: never blocks the section
+        rows = []
+    if rows:
+        sec["track"] = rows
+    return sec
+
+
+def _guidance_quote(g: dict) -> dict:
     src = {"accn": g["accn"], "form": "8-K (earnings release, exhibit 99.1)", "filed": g["filed"], "url": g["url"]}
     if not g.get("text"):
         return {"id": "guidance", "question": "What does the company expect?", "terms": ["guidance", "form_8k"],
@@ -795,7 +809,7 @@ def build_story(fin: dict, kind: str, filings: list[dict], today: date, quotes: 
         wc, chart = where_cash(fin)
         if wc:
             money_sec["whereCash"] = {"sentences": wc, "chart": chart}
-    sections = [growing(fin), sells(fin, why), profitable(fin, kind, why), explain(why), guidance_section(ins),
+    sections = [growing(fin), sells(fin, why), profitable(fin, kind, why), explain(why), guidance_section(ins, fin),
                 money_sec, owes(fin, kind, why), shares(fin, why), val, insiders_section(ins), holders_section(ins),
                 people(fin, why, today), where(why), risks(why), recent(filings, today, quotes)]
     sections = [x for x in sections if x]
@@ -917,6 +931,11 @@ def glance_line(sec: dict, fin: dict, ins: dict | None) -> list | None:
         n = len(sec.get("quotes") or [])
         return [f"{n} explanation{'s' if n != 1 else ''} in the company's own words, from its latest report"]
     if sid == "guidance":
+        done = [r for r in sec.get("track") or [] if r.get("result")]
+        if done:
+            c = {k: sum(r["result"] == k for r in done) for k in ("above", "within", "below")}
+            return [f"Revenue vs the company's own outlook ranges, {len(done)} outlook{'s' if len(done) != 1 else ''} with reported "
+                    f"revenue: above {c['above']}, within {c['within']}, below {c['below']} (latest: {done[0]['period']}, {done[0]['result']})"]
         return ([f"The company's own forecast, quoted from its earnings release filed {sec['quotes'][0]['src']['filed']}"]
                 if sec.get("quotes") else ["Its latest earnings release has no separate outlook section to quote"])
     if sid == "cash":

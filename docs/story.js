@@ -97,6 +97,25 @@ function quoteHTML(q) {
     <p class="small muted">In the company's own words${src}.</p></div>`;
 }
 
+/* The company's own revenue outlook (earlier earnings releases) next to the revenue it later reported. "Above",
+   "within" and "below" only compare numbers. */
+function trackHTML(rows, co) {
+  const word = { within: "Within the range", above: "Above the range", below: "Below the range" };
+  const body = rows.map((r) => `<tr><td data-l="Period">${esc(r.period)}${r.end ? `<span class="chg">ended ${esc(r.end)}</span>` : ""}</td>
+    <td data-l="The company's outlook" style="white-space:normal;text-align:left">${esc(fmt(r.low, "money"))} to ${esc(fmt(r.high, "money"))}
+      <span class="chg">“${esc(r.quote.length > 220 ? r.quote.slice(0, 220).replace(/\s+\S*$/, "") + " …" : r.quote)}” —
+      ${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">release filed ${esc(r.filed)}</a>` : `release filed ${esc(r.filed)}`}</span></td>
+    <td data-l="Revenue reported">${r.actual ? valueHTML(r.actual, "revenue", co.cik) : `<span class="nr">Not reported yet</span>`}</td>
+    <td data-l="Compared">${r.result ? `<b>${esc(word[r.result])}</b>` : "—"}</td></tr>`).join("");
+  return `<h3 class="sub-q">Did revenue land within the company's own outlook?</h3>
+    <div class="table-wrap stack"><table><thead><tr><th scope="col">Period</th><th scope="col" style="text-align:left">The company's revenue outlook</th>
+      <th scope="col">Revenue reported</th><th scope="col">Compared</th></tr></thead><tbody>${body}</tbody></table></div>
+    <p class="small muted">Read automatically from the outlook in the company's earlier earnings releases: only plain revenue ranges that name their
+      period are used ("approximately $X, plus or minus Y%" becomes the range X − Y% to X + Y%). "Above", "within" and "below" only compare the numbers;
+      they do not say whether the result was good or bad. Adjusted, organic or subscription revenue, growth rates and constant-currency outlooks are
+      not compared. Check the quote: an outlook can exclude something (for example a recent acquisition).</p>`;
+}
+
 /* Risk factor headings found in one year's 10-K only (automatic comparison). */
 function riskHTML(c) {
   const list = (xs) => `<ul class="chg-list">${xs.map((x) => `<li>“${esc(x)}”</li>`).join("")}</ul>`;
@@ -756,6 +775,7 @@ function closerHTML(st, co) {
         (and by more than 10% of shareholders' equity)</li>
       <li>Diluted share count (weighted average) up or down by 5% or more vs the same quarter a year earlier</li>
       <li>8-K reports with Item 2.05 (exit or restructuring costs), 4.01 (change of auditor) or 4.02 (earlier statements no longer reliable) in the last 12 months</li>
+      <li>Revenue for the latest reported period outside the range the company itself gave in its earnings release (above or below)</li>
       <li>An automatic comparison cannot match 3 or more risk headings in the latest 10-K to one in the year before</li>
       <li>Insiders: any open-market purchases, or ${10} or more open-market sales, in the last 12 months</li>
       <li>A valuation ratio (public float, latest 10-K cover) lower or higher than in each of its last 5 years (at least 4 with a figure)</li>
@@ -1132,6 +1152,7 @@ async function initStory() {
         <div id="val-ratios">${ratiosHTML(sec, co, null)}</div>${checksHTML(sec, co, st)}<div id="live-root"></div>` + floatHTML(sec, co) + `<div id="earn-root"></div>`;
       if (sec.changes) body += changesHTML(sec.changes);
       if (sec.riskChanges) body += riskHTML(sec.riskChanges);
+      if (sec.track) body += trackHTML(sec.track, co);
       if (sec.riskSrc) body += `<p class="small"><a href="${esc(sec.riskSrc.url)}" target="_blank" rel="noopener">Open the latest 10-K</a></p>`;
       if (!sents.length && !sec.quotes?.length && sec.id !== "valuation") body += `<p class="nr">Not reported in the filing data.</p>`;
       if (sec.footnote) body += `<p class="small muted">${esc(sec.footnote)}</p>`;

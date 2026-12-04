@@ -108,6 +108,7 @@ def parse_13dg(xml: str) -> dict:
 
 
 # ---- Guidance: the "Outlook" section of the latest earnings release (8-K Item 2.02, exhibit 99.1) ---------
+OUTLOOK_V = 3   # raise when outlook_text changes: earlier releases are then read again once
 HEADING = re.compile(r"\b(outlook|guidance|expectations?)\b", re.I)  # in a short heading line (any wording around it)
 FIGURE = re.compile(r"\$\s?[\d.,]+|\d+(\.\d+)?\s?%|\d[\d,.]*\s?(million|billion)", re.I)
 
@@ -142,11 +143,17 @@ def outlook_text(paras: list[str], max_chars: int = 2200) -> str | None:
             if len(text) > max_chars:
                 cut = " ".join(split_sentences(text[:max_chars])[:-1]) or text[:max_chars]
                 text = cut.rstrip() + " … (the outlook continues in the release)"
-            candidates.append(text)
+            # a heading that names the period ("…outlook for the first quarter of fiscal 2027 is as follows:") is kept
+            head = p.strip() if re.search(r"\b(quarter|fiscal)\b", p, re.I) and len(p) > 25 else ""
+            candidates.append((head, text))
     # the heading actually followed by forecast figures (not a headline that only mentions the outlook)
     # the section that actually talks about the outlook (not a headline line followed by the press release intro)
-    about = [t for t in candidates if re.search(r"\b(outlook|guidance|expects?|anticipates?|forecasts?)\b", t[:250], re.I)]
-    return next((t for t in about if re.search(r"\$\s?[\d.]+|\d%|\branges?\b", t, re.I)), about[0] if about else None)
+    about = [(h, t) for h, t in candidates if re.search(r"\b(outlook|guidance|expects?|anticipates?|forecasts?)\b", t[:250], re.I)]
+    best = next((c for c in about if re.search(r"\$\s?[\d.]+|\d%|\branges?\b", c[1], re.I)), about[0] if about else None)
+    if not best:
+        return None
+    h, t = best
+    return (h + " " + t) if h and not re.search(r"\b(quarter|fiscal|full[- ]year)\b", t[:200], re.I) else t
 
 
 # ---- collect ------------------------------------------------------------------------------------
@@ -259,26 +266,44 @@ def collect(ticker: str, cik: int, subs: dict, today: date, fetch, company_name:
     older = [{"form": f["form"], "filed": f["filed"], "accn": f["accn"], "url": src(f, cik)["url"]}
              for f in fl if f["form"] in ("SC 13G", "SC 13G/A", "SC 13D", "SC 13D/A") and f["filed"] >= since3y][:12]
 
-    # --- guidance: latest earnings release with an Outlook section ---
-    guidance = store.get("guidance")
-    er = next((f for f in fl if f["form"].startswith("8-K") and "2.02" in f["items"]), None)
-    # re-read when there is a newer release, or when no outlook was found last time (so improvements apply)
-    if er and fetch is not None and (not guidance or guidance.get("accn") != er["accn"] or not guidance.get("text")):
-        guidance = {"accn": er["accn"], "filed": er["filed"], "text": None, "url": None}
+    # --- guidance: the Outlook section of the latest earnings release, and of earlier ones (kept, read once) ---
+    def read_release(f: dict) -> dict:
+        out = {"accn": f["accn"], "filed": f["filed"], "text": None, "url": None, "v": OUTLOOK_V}
         try:
-            idx = fetch(f"https://www.sec.gov/Archives/edgar/data/{cik}/{er['accn'].replace('-', '')}/{er['accn']}-index.htm")
+            idx = fetch(f"https://www.sec.gov/Archives/edgar/data/{cik}/{f['accn'].replace('-', '')}/{f['accn']}-index.htm")
             m = re.search(r'href="(/Archives/[^"]+)"[^<]*</a>\s*</td>\s*<td[^>]*>\s*EX-99\.1\s*<', idx, re.S) \
                 or next((re.search(r'href="(/Archives/[^"]+)"', r) for r in re.findall(r"<tr[^>]*>(.*?)</tr>", idx, re.S)
-                         if "EX-99.1" in r and "href" in r), None)
+                         if re.search(r"EX-99\.1(?!\d)", r) and "href" in r), None)
             if m:
                 url = "https://www.sec.gov" + m.group(1)
-                guidance.update({"url": url, "text": outlook_text(html_to_paragraphs(fetch(url)))})
+                out.update({"url": url, "text": outlook_text(html_to_paragraphs(fetch(url)))})
         except Exception as e:
-            print(f"!! {ticker} earnings release: {e}")
+            print(f"!! {ticker} earnings release {f['accn']}: {e}")
+            out["failed"] = True
+        return out
 
-    store.update({"ticker": ticker, "updated": today.isoformat(), "parsed": parsed, "guidance": guidance})
+    releases = [f for f in fl if f["form"] == "8-K" and "2.02" in f["items"]
+                and f["filed"] >= (today - timedelta(days=760)).isoformat()][:8]
+    guidance = store.get("guidance")
+    er = releases[0] if releases else next((f for f in fl if f["form"].startswith("8-K") and "2.02" in f["items"]), None)
+    # re-read when there is a newer release, or when no outlook was found last time (so improvements apply)
+    if er and fetch is not None and (not guidance or guidance.get("accn") != er["accn"] or not guidance.get("text")
+                                     or guidance.get("v") != OUTLOOK_V):
+        guidance = read_release(er)
+    # earlier releases read under older reading rules (or that failed) are read again once
+    hist = {h["accn"]: h for h in store.get("guidanceHistory") or [] if not h.get("failed") and h.get("v") == OUTLOOK_V}
+    if guidance and guidance.get("accn") and not guidance.get("failed"):
+        hist[guidance["accn"]] = guidance
+    for f in releases:
+        if f["accn"] not in hist and fetch is not None and not (guidance and guidance.get("accn") == f["accn"]):
+            hist[f["accn"]] = read_release(f)
+    history = sorted(hist.values(), key=lambda h: h["filed"], reverse=True)[:8]
+
+    store.update({"ticker": ticker, "updated": today.isoformat(), "parsed": parsed, "guidance": guidance,
+                  "guidanceHistory": history})
     STORE.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(store, separators=(",", ":")), encoding="utf-8")
     return {"trades": trades[:200], "totals": {m: totals(d) for m, d in (("3", 92), ("6", 183), ("12", 366))},
             "proposed": proposed[:30], "holders": big[:15], "olderHolderFilings": older, "guidance": guidance,
+            "guidanceHistory": history,
             "pending": len([f for f in wanted if f["accn"] not in parsed])}
