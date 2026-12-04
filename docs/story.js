@@ -250,7 +250,15 @@ function ratiosHTML(sec, co, sectors) {
   };
   const cards = defs.map(([key, , kind, formula]) => {
     const r = R[key] || {}, last = r.latest || {}, [title, term] = NAMES[key];
-    if (last.v == null) return `<div class="rcard"><h4>${termHTML(term, title)}</h4><p class="nr">Not shown: the figure it divides by was zero or below, or is not reported.</p></div>`;
+    if (last.v == null) {
+      const notPos = { pe: "the profit over 12 months was zero or below (a loss)", pfcf: "the spare cash (free cash flow) over 12 months was zero or below",
+        pb: "shareholders' equity was zero or below", fcfYield: "a figure it needs is missing" }[key];
+      const why = last.why === "missing" ? `Not enough data yet: a figure it needs for ${esc(last.date || "that date")} is not in the SEC data (for example, a company listed recently has no 12-month total yet).`
+        : last.why === "ebitdaNotPositive" ? "Not shown: the main business's earnings before interest, taxes, depreciation and amortization (EBITDA) were zero or below."
+        : last.why === "evNotPositive" ? "Not shown: the company's cash was larger than the public float plus its debt."
+        : last.why === "notPositive" ? `Not shown: ${notPos}.` : "Not shown.";
+      return `<div class="rcard"><h4>${termHTML(term, title)}</h4><p class="nr">${why}</p></div>`;
+    }
     const o5 = r.own5, o10 = r.own10, ps = peerStat(key), mv = mine?.[key];
     const own = o5 || o10;
     const ownLine = own ? `<div class="rrow"><div class="rrow-h">Its own earlier years, ${esc(own.from)}–${esc(own.to)}${own.n < own.of ? ` <span class="muted small">(${own.n} of ${own.of} years have this ratio; the others had a loss or no figure)</span>` : ""}</div>

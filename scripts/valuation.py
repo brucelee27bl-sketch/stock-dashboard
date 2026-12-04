@@ -134,6 +134,13 @@ def float_history(facts: dict, fin: dict, subs: dict) -> tuple[list[dict], list[
         ev = h["v"] + debt_v - cash["v"] if cash and debt_v is not None else None
         h["ebitda"], h["ev"] = ebitda, ev
         h["evEbitda"] = ev / ebitda if ev is not None and ebitda and ebitda > 0 and ev > 0 else None
+        # why a ratio is missing: "missing" = a figure is not in the SEC data for that date (e.g. a company listed
+        # recently has no 12-month total yet); "notPositive" = the figure it divides by was zero or below
+        base = {"pe": ni, "pfcf": fcf, "fcfYield": fcf, "pb": eq,
+                "evEbitda": {"v": min(ebitda, ev)} if ebitda is not None and ev is not None else None}
+        h["why"] = {k: "missing" if base[k] is None else "notPositive" for k in base if h[k] is None}
+        if h["why"].get("evEbitda") == "notPositive":  # which side: earnings, or cash larger than float + debt
+            h["why"]["evEbitda"] = "ebitdaNotPositive" if ebitda <= 0 else "evNotPositive"
         h["balance"] = {"equity": eq and eq["v"], "cash": cash and cash["v"], "debt": debt_v, "noDebtLine": never_debt,
                         "p": (eq or cash or {}).get("p")}
     return keep, notes
@@ -156,7 +163,7 @@ def own_history(hist: list[dict], kind: str) -> dict:
         if not hist:
             continue
         last = hist[-1]
-        row = {"latest": {"v": last.get(key), "date": last["date"], "p": last["p"]}}
+        row = {"latest": {"v": last.get(key), "date": last["date"], "p": last["p"], "why": (last.get("why") or {}).get(key)}}
         for n in (5, 10):
             window = hist[-1 - n:-1]
             vals = [(h["date"], h[key]) for h in window if h.get(key) is not None]

@@ -269,7 +269,7 @@ function header(updated) {
     <nav><a href="index.html">My companies</a><a href="sectors.html">Sectors</a><a href="find.html">Find companies</a><a href="findings.html">Findings log</a></nav>
     <div class="search"><input id="search" type="search" autocomplete="off" placeholder="Search any US company — name or ticker"
       aria-label="Search any US-listed company by name or ticker"><div id="search-results" class="search-results" hidden></div></div>
-    <span class="updated">${updated ? `Data last changed ${esc(updated)} · checked hourly on weekdays · Source: SEC EDGAR` : ""}</span>`;
+    <span class="updated">${updated ? `Data last changed ${esc(updated)} · checked every hour · Source: SEC EDGAR` : ""}</span>`;
   document.body.prepend(h);
   if (typeof initSearch === "function") initSearch();
 }

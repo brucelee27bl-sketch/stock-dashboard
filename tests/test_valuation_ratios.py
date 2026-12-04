@@ -73,3 +73,29 @@ def test_da_uses_the_largest_figure_that_includes_amortization():
                                    "Depreciation": {"units": {"USD": [row(50, "a")]}}}}}
     (name, m), = _da_maps(facts)
     assert name == "da" and [f["v"] for f in m.values()] == [30]                    # depreciation-only tag not used
+
+
+def test_missing_ratio_says_why():
+    from scripts.valuation import float_history
+    facts = {"facts": {"dei": {"EntityPublicFloat": {"units": {"USD": [
+        {"end": "2025-06-30", "val": 100.0, "accn": "k", "form": "10-K", "filed": "2026-02-01"}]}}}}}
+    q = lambda fy, n, end, ttm, values=None: {"fy": fy, "q": n, "label": f"Q{n} FY{fy}", "end": end, "ttm": ttm, "values": values or {}}
+    fin = {"annual": [{"end": "2025-12-31", "values": {}}],
+           "quarterly": [q(2025, 2, "2025-06-30", {"netIncome": {"v": -5.0}}, {"equity": {"v": 50.0, "p": "a"}})]}
+    subs = {"filings": {"recent": {"accessionNumber": ["k"], "reportDate": ["2025-12-31"]}}}
+    h = float_history(facts, fin, subs)[0][-1]
+    assert h["pb"] == 2.0 and h["why"]["pe"] == "notPositive" and h["why"]["pfcf"] == "missing" and h["why"]["evEbitda"] == "missing"
+
+
+def test_ev_ebitda_says_which_side_is_not_positive():
+    from scripts.valuation import float_history
+    facts = {"facts": {"dei": {"EntityPublicFloat": {"units": {"USD": [
+        {"end": "2025-06-30", "val": 100.0, "accn": "k", "form": "10-K", "filed": "2026-02-01"}]}}}}}
+    subs = {"filings": {"recent": {"accessionNumber": ["k"], "reportDate": ["2025-12-31"]}}}
+    def run(oi, cash):
+        q = {"fy": 2025, "q": 2, "label": "Q2 FY2025", "end": "2025-06-30",
+             "ttm": {"operatingIncome": {"v": oi}, "da": {"v": 5.0}},
+             "values": {"cash": {"v": cash, "p": "a"}, "totalDebt": {"v": 10.0, "p": "a"}}}
+        return float_history(facts, {"annual": [{"end": "2025-12-31", "values": {}}], "quarterly": [q]}, subs)[0][-1]["why"]["evEbitda"]
+    assert run(-20.0, 1.0) == "ebitdaNotPositive"
+    assert run(20.0, 500.0) == "evNotPositive"

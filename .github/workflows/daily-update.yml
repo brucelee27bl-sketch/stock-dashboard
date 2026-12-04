@@ -1,10 +1,15 @@
 name: Data update
 
+# Started every hour by the owner's own timer (Google Apps Script calling GitHub's "start a workflow" API with a key
+# limited to this repository's Actions, sending quiet=true), and by the "Run workflow" button. GitHub's own schedule
+# was unreliable for this repository (runs missing or hours late), so it is not used.
 on:
-  schedule:
-    - cron: "30 6 * * *"   # main run: every day 06:30 UTC (after SEC's overnight processing)
-    - cron: "17 11-23 * * 1-5"   # weekdays, hourly 11:17-23:17 UTC = about 6am-6pm New York time in winter, 7am-7pm in summer
-  workflow_dispatch:        # "Run workflow" button for a manual update
+  workflow_dispatch:
+    inputs:
+      quiet:
+        description: "Hourly timer runs: email about data problems only from the run started in the 06 UTC hour"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,11 +24,16 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      hour: ${{ steps.start.outputs.hour }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Note the hour the run started (UTC)
+        id: start
+        run: echo "hour=$(date -u +%H)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install test runner (pinned by checksum)
@@ -38,15 +48,15 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       # Filing documents already read are kept between runs, so hourly runs only download what is new.
       - name: Reuse downloaded filing documents
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             data/raw/docs
@@ -96,10 +106,15 @@ jobs:
           fi
 
       - name: Report problems
-        # only the main daily run (or a manual run) reports, so a brief hiccup doesn't email every hour;
-        # the next hourly run simply tries again
-        if: (steps.build.outcome == 'failure' || steps.publish.outcome == 'failure') && (github.event_name != 'schedule' || github.event.schedule == '30 6 * * *')
+        # A run started with the button always reports (the run fails and GitHub emails the owner). Hourly timer runs
+        # (quiet=true) report only when they started in the 06 UTC hour, so a brief hiccup doesn't email every hour;
+        # the other hourly runs show a warning and simply try again.
+        if: steps.build.outcome == 'failure' || steps.publish.outcome == 'failure'
+        env:
+          QUIET: ${{ inputs.quiet }}
+          START_HOUR: ${{ needs.test.outputs.hour }}
         run: |
           echo "Build: ${{ steps.build.outcome }} / publish: ${{ steps.publish.outcome }}."
           echo "Companies that failed the data checks kept their previous data. See the step logs above."
-          exit 1
+          if [ "$QUIET" != "true" ] || [ "$START_HOUR" = "06" ]; then exit 1; fi
+          echo "::warning::Problems in this run (hourly runs report by email only once a day, from the run started in the 06 UTC hour)."

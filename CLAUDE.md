@@ -7,7 +7,7 @@ Built for a retail investor: plain facts, very clear, easy to read.
 Desktop-first layout, also works on phone.
 
 ## Hosting / automation (all free)
-- **GitHub Actions** (scheduled daily workflow) fetches data and rebuilds the data files.
+- **GitHub Actions** fetches data and rebuilds the data files. The workflows are started hourly (data) and every Sunday (industry data) by the owner's own Google Apps Script timer, through GitHub's "start a workflow" API with a key limited to this repository's Actions; GitHub's own schedule was unreliable for this repository and is not used.
 - **GitHub Pages** hosts the static website.
 - No server, no PC or browser needs to stay on.
 
