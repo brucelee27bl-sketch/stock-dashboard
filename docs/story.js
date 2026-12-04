@@ -592,8 +592,13 @@ function companyListHTML(cos) {
   const groups = [...bySector].filter(([, list]) => list.length);
   return (favs.length ? `<h2>★ Favourites</h2>${table(favs)}` : "") +
     `<h2>All my companies by sector <span class="muted small">(${cos.length})</span></h2>
-    <p class="small muted">${termHTML("sector_group", "Sectors")} are this site's own grouping, based on the industry code the SEC gives each company.${favs.length ? " Favourites (★) are listed here too." : ""}</p>` +
-    groups.map(([s, list]) => `<h3 class="sector-h">${esc(s)} <span class="muted small">(${list.length})</span></h3>${table(list)}`).join("") +
+    <p class="small muted">${termHTML("sector_group", "Sectors")} are this site's own grouping, based on the industry code the SEC gives each company.${favs.length ? " Favourites (★) are shown above and named in their sector." : ""}</p>` +
+    groups.map(([s, list]) => {
+      const fav = list.filter((co) => isFav(co.ticker)), rest = list.filter((co) => !isFav(co.ticker));
+      const favLine = fav.length ? `<p class="small fav-line">★ ${fav.map((co) => `<a href="company.html?t=${encodeURIComponent(co.ticker)}"><b>${esc(co.ticker)}</b></a>`).join(", ")}
+        <span class="muted">— in Favourites above</span></p>` : "";
+      return `<h3 class="sector-h">${esc(s)} <span class="muted small">(${list.length})</span></h3>${favLine}${rest.length ? table(rest) : ""}`;
+    }).join("") +
     (favs.length ? "" : `<p class="small muted">Tip: open a company and press "☆ Add to favourites" to pin it at the top of this list.</p>`);
 }
 
@@ -1152,7 +1157,10 @@ async function initStory() {
   });
   sectionNav(st);
   drawAll();
-  // opened with a section link (e.g. company.html?t=XYZ#cash): go there once the page is built
+  // opened with a section link (e.g. company.html?t=XYZ#cash): go there once the page is built (and again after the
+  // sections below finish loading, unless the reader has started scrolling by then)
+  let userScrolled = false;
+  for (const ev of ["wheel", "touchmove", "keydown", "mousedown"]) window.addEventListener(ev, () => { userScrolled = true; }, { once: true, passive: true });
   if (location.hash.length > 1) { const t = document.getElementById(location.hash.slice(1)); if (t) setTimeout(() => goTo(t, "auto"), 50); }
   window.addEventListener("resize", debounce(drawAll, 200));
 
@@ -1165,6 +1173,9 @@ async function initStory() {
   initIndustry(co, sectors);
   if (vsec && $("#val-ratios")) $("#val-ratios").innerHTML = ratiosHTML(vsec, co, sectors);
   initCompare(co, sectors);
+  // a link straight to a section further down (e.g. #industry): the sections above it have just finished loading,
+  // which moved it, so go there again
+  if (location.hash.length > 1 && !userScrolled) { const t = document.getElementById(location.hash.slice(1)); if (t) requestAnimationFrame(() => goTo(t, "auto")); }
   $("#ind-words").onclick = () => wordsDialog("How does it compare with its industry?", ["industry_median", "middle_half", "sic", "calculated"]);
 
   let detailsDone = false;

@@ -129,3 +129,31 @@ def test_date_styles_and_forecast_dates():
     assert _periods_named("quarter ended June 30, 2026 and outlook for the quarter ending December 31, 2026",
                           "2026-10-01") == ["2026-06-30"]
     assert _periods_named("the offer ended early 12, 2026", "2026-12-01") == []
+
+
+def test_sentence_ending_with_a_quotation_mark_or_bracket():
+    from scripts.filing_text import split_sentences
+    s = split_sentences('The company said it "expects growth." The board approved it. See Exhibit 99.1 (the "Release.") It is attached.')
+    assert len(s) == 4 and s[0].endswith('growth."') and s[2].endswith('"Release.")')
+
+
+def test_empty_reread_is_not_downloaded_again(monkeypatch):
+    import json
+    import pathlib
+    import tempfile
+    from scripts import filing_text as ft
+    with tempfile.TemporaryDirectory() as d:
+        monkeypatch.setattr(ft, "CACHE", pathlib.Path(d))
+        f = {"form": "8-K", "url": "u", "accn": "a1"}
+        (pathlib.Path(d) / "a1.json").write_text(json.dumps({"items": {"2.02": "Good quote."}, "rules": ft.RULES - 1}), encoding="utf-8")
+        calls = []
+        empty = lambda url: calls.append(url) or "<html><body></body></html>"
+        assert ft.quotes_for(f, empty)["items"] == {"2.02": "Good quote."}       # the good copy is kept
+        assert ft.quotes_for(f, empty)["items"] == {"2.02": "Good quote."} and len(calls) == 1   # not fetched again
+
+
+def test_abbreviation_before_a_closing_quote_or_bracket_is_not_a_sentence_end():
+    from scripts.filing_text import split_sentences
+    for text in ['Acme Holdings, Inc. (“Acme Inc.”) Under the agreement it pays.', 'Sales in the U.S. (the “U.S.”) Revenue rose.',
+                 'Costs (salaries, rent, etc.) The company expects more.', 'Signed by Jane M.) Doe today.']:
+        assert len(split_sentences(text)) == 1, text

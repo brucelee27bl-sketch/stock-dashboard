@@ -190,8 +190,12 @@ def company_sics(first_year: int, fetch=None) -> tuple[dict[int, str], set[str]]
 FORM_INDEX = "https://www.sec.gov/Archives/edgar/full-index/{y}/QTR{q}/form.gz"
 
 
+QUARTERLY_ACCNS: set[str] = set()   # 10-Q accession numbers seen in the form indexes (an annual figure should link to the 10-K)
+
+
 def parse_form_index(text: str) -> set[str]:
-    """Accession numbers of reports (FIGURE_FORMS: 10-K, 10-Q, 20-F, 40-F …) in one EDGAR quarterly form index."""
+    """Accession numbers of reports (FIGURE_FORMS: 10-K, 10-Q, 20-F, 40-F …) in one EDGAR quarterly form index.
+    10-Q accession numbers are also remembered in QUARTERLY_ACCNS."""
     out = set()
     for line in text.splitlines():
         form = line[:17].strip()
@@ -199,6 +203,8 @@ def parse_form_index(text: str) -> set[str]:
             m = re.search(r"(\d{10}-\d{2}-\d{6})\.txt\s*$", line)
             if m:
                 out.add(m.group(1))
+                if form.startswith("10-Q"):
+                    QUARTERLY_ACCNS.add(m.group(1))
     return out
 
 
@@ -258,7 +264,7 @@ def _load_concept(cik: int, tag: str, get=None) -> None:
         print(f"  checking figures in the companies' own reports: {len(_concepts)} looked up so far", flush=True)
 
 
-def report_value(cik: int, tag: str, start: str, end: str, reports: set[str], get=None) -> dict | None:
+def report_value(cik: int, tag: str, start: str, end: str, reports: set[str], get=None, annual: bool = False) -> dict | None:
     """The figure for this period as stated in the company's own 10-K / 10-Q (the latest such report), from its
     SEC data for this one tag. None if no report states it."""
     key = (cik, tag)
@@ -267,6 +273,9 @@ def report_value(cik: int, tag: str, start: str, end: str, reports: set[str], ge
             and _days(f["end"], end) <= 3 and (_days(f["start"], start) <= 3 if start and f.get("start") else not start and not f.get("start"))]
     if not hits:
         return None
+    if annual:  # a full-year figure: the annual report's copy, when there is one
+        yearly = [f for f in hits if not str(f.get("form", "")).startswith("10-Q")]
+        hits = yearly or hits
     f = max(hits, key=lambda f: f.get("filed", ""))
     return {"v": f["val"], "accn": f["accn"], "start": f.get("start"), "end": f["end"]}
 
@@ -286,7 +295,9 @@ def frame(tag: str, period: str, reports: set[str] | None = None, get=None, only
         raise
     rows = [r for r in data.get("data", []) if only is None or int(r["cik"]) in only]
     if reports is not None:  # look up the companies' own report figures first, a few at a time
-        need = {int(r["cik"]) for r in rows if r["accn"] not in reports and r.get("end")}
+        annual = bool(re.fullmatch(r"CY\d{4}", period))
+        bad = lambda r: r["accn"] not in reports or (annual and r["accn"] in QUARTERLY_ACCNS)
+        need = {int(r["cik"]) for r in rows if bad(r) and r.get("end")}
         pool = ThreadPoolExecutor(PARALLEL)
         try:
             list(pool.map(lambda c: _load_concept(c, tag, get), sorted(need)))
@@ -295,8 +306,8 @@ def frame(tag: str, period: str, reports: set[str] | None = None, get=None, only
     out = {}
     for r in rows:
         cik, f = int(r["cik"]), {"v": r["val"], "accn": r["accn"], "start": r.get("start"), "end": r.get("end")}
-        if reports is not None and f["accn"] not in reports:
-            f = report_value(cik, tag, f["start"], f["end"], reports, get) if f["end"] else None
+        if reports is not None and (f["accn"] not in reports or (annual and f["accn"] in QUARTERLY_ACCNS)):
+            f = report_value(cik, tag, f["start"], f["end"], reports, get, annual) if f["end"] else None
             STATS["replaced" if f else "dropped"] += 1
             if not f:
                 continue

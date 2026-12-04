@@ -381,3 +381,4 @@ ul.checks { padding-left: 18px; } ul.checks li { margin: 6px 0; }
 .rkey .k-range { width: 22px; height: 10px; border-radius: 5px; background: var(--s7); opacity: .45; }
 #earn-root { scroll-margin-top: 12px; }
 @media (max-width: 1000px) { #earn-root { scroll-margin-top: 64px; } }
+.fav-line { margin: 2px 0 8px; }

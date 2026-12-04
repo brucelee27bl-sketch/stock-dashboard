@@ -51,7 +51,8 @@ def closer_look(fin: dict, kind: str, ins: dict | None, val: dict | None, subs: 
         if n >= 3:
             g = qs[-1]["growth"]["revenue"]["yoy"]
             out.append({"id": "revenue-lower" if word == "lower" else "revenue-higher", "section": "growing", "parts": [f"Revenue was {word} than a year earlier in each of the last {n} quarters "
-                        f"({qs[-n]['label']} to {_when(qs[-1])}); in the latest quarter it was ",
+                        f"({qs[-n]['label']} to {qs[-1]['label']}{', which ended ' + qs[-1]['end'] if qs[-1].get('end') else ''}); "
+                        "in the latest quarter it was ",
                         _pct(g, (qs[-1]["values"].get("revenue") or {}).get("p")), "."]})
     if last:
         t = last.get("ttm") or {}

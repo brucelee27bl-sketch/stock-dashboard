@@ -37,9 +37,11 @@ def _ends_with_initial(chunk: str) -> bool:
 
 def split_sentences(text: str) -> list[str]:
     out, start = [], 0
-    for m in re.finditer(r"[.!?]\s+(?=[A-Z“\"(])", text):
+    # a sentence can also end with a closing quotation mark or bracket: '… results.” The' / '… (Exhibit 99.1.) The'
+    for m in re.finditer(r"[.!?][”\"’')]*\s+(?=[A-Z“\"(])", text):
         chunk = text[start:m.end()].strip()
-        if chunk.endswith(ABBREV) or _ends_with_initial(chunk):
+        core = chunk.rstrip("”\"’')")  # 'Inc.”' or 'U.S.)' is still an abbreviation, not a sentence end
+        if core.endswith(ABBREV + ("etc.",)) or _ends_with_initial(core):
             continue
         out.append(chunk)
         start = m.end()
@@ -122,7 +124,7 @@ def registration_quote(paras: list[str]) -> str | None:
     return None
 
 
-RULES = 3  # raise when the quoting rules change: filings saved under older rules are then read again once
+RULES = 4  # raise when the quoting rules change: filings saved under older rules are then read again once
 
 
 def quotes_for(filing: dict, fetch) -> dict | None:
@@ -146,7 +148,11 @@ def quotes_for(filing: dict, fetch) -> dict | None:
         return saved  # an older copy is better than no quote; tried again next run
     out = {"items": item_quotes(paras)} if form.startswith("8-K") else {"registration": registration_quote(paras)}
     if saved and (saved.get("items") or saved.get("registration")) and not (out.get("items") or out.get("registration")):
-        return saved  # an odd (empty) page must not replace a good quote; tried again next run
+        # an odd (empty) page must not replace a good quote; the good copy is kept and marked as checked with these
+        # rules, so the filing is not downloaded again on every run
+        saved["rules"] = RULES
+        path.write_text(json.dumps(saved), encoding="utf-8")
+        return saved
     out["rules"] = RULES
     path.write_text(json.dumps(out), encoding="utf-8")
     return out

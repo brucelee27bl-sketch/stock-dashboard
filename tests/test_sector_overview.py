@@ -146,3 +146,17 @@ def test_balance_sheet_figure_from_a_proxy_is_replaced_too():
     concept = {"units": {"USD": [{"end": "2025-12-31", "val": 9000, "accn": "rep-1", "form": "10-K", "filed": "2026-02-01"}]}}
     get = lambda url: frames if "frames" in url else concept
     assert so.frame("StockholdersEquity", "CY2025Q4I", set(), get)[7] == {"v": 9000, "accn": "rep-1", "start": None, "end": "2025-12-31"}
+
+
+def test_annual_figure_links_to_the_annual_report(monkeypatch):
+    so._concepts.clear()
+    monkeypatch.setattr(so, "QUARTERLY_ACCNS", {"q-3"})
+    frames = {"data": [{"cik": 5, "val": 100, "accn": "q-3", "start": "2025-01-01", "end": "2025-12-31"}]}
+    concept = {"units": {"USD": [
+        {"start": "2025-01-01", "end": "2025-12-31", "val": 100, "accn": "k-1", "form": "10-K", "filed": "2026-02-01"},
+        {"start": "2025-01-01", "end": "2025-12-31", "val": 100, "accn": "q-3", "form": "10-Q", "filed": "2026-05-01"}]}}
+    get = lambda url: frames if "frames" in url else concept
+    assert so.frame("Revenues", "CY2025", {"q-3", "k-1"}, get)[5]["accn"] == "k-1"      # the 10-K, not the later 10-Q
+    assert so.parse_form_index("10-Q             X   1   2026-05-01  edgar/data/1/0000000001-26-000009.txt") == {"0000000001-26-000009"}
+    assert "0000000001-26-000009" in so.QUARTERLY_ACCNS
+    so._concepts.clear()
