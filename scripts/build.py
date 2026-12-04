@@ -24,6 +24,7 @@ from scripts.why import collect as collect_why
 from scripts.insiders import collect as collect_insiders
 from scripts.valuation import section as valuation_section
 from scripts.closer import closer_look, merge_history as merge_closer
+from scripts.alerts import build as build_alerts
 from scripts.sec import ROOT
 from scripts.sector_map import SECTORS, sector_of
 from scripts.validate import check_company
@@ -324,6 +325,14 @@ def main(argv: list[str]) -> int:
         path.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         written += 1
     print(f"Wrote {written} changed file(s) to docs/data/")
+    try:  # the owner's private email digest reads this (after the company files are written, so it also covers
+        #   companies that kept their previous data this run)
+        al = build_alerts(DOCS, fetch_raw.load_tickers(), today)
+        ap = DOCS / "alerts.json"
+        if not ap.exists() or json.loads(ap.read_text(encoding="utf-8")) != al:
+            ap.write_text(json.dumps(al, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    except Exception as e:
+        print(f"!! alert list not updated ({type(e).__name__}: {e})")
     if all_errors:
         print("Some companies failed the checks: they keep their previous data (marked as not updated).")
         return 1
