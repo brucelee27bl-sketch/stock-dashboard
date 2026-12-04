@@ -713,14 +713,41 @@ function tilesHTML(co, st) {
   return `<div class="kt-row" aria-label="Key numbers">${tiles.join("")}</div>`;
 }
 
+/* "Worth a closer look": fact sentences made by fixed rules (big or unusual changes, in either direction). */
+function closerHTML(st, co) {
+  if (!Array.isArray(st.closer)) return "";
+  const has = (id) => id === "valuation" || st.sections.some((s) => s.id === id);
+  return `<section class="card closer" id="closer"><h2>Worth a closer look</h2>
+    <p class="small muted">Automated suggestion from filing data — not from the company or the SEC. May be incomplete or wrong. Not investment advice.
+      Check the linked filings. These are things that changed a lot or are unusual for this company (the rules look both ways); they do not say
+      whether something is good or bad, or why it happened.</p>
+    ${st.closer.length ? (() => {
+      const li = (x) => `<li>${partsHTML(x.parts, co.cik, false)}${has(x.section) ? ` <a class="small" href="#${esc(x.section)}">See section →</a>` : ""}</li>`;
+      return `<ul class="checks">${st.closer.slice(0, 3).map(li).join("")}</ul>` + (st.closer.length > 3
+        ? `<details class="closer-more"><summary>Show ${st.closer.length - 3} more</summary><ul class="checks">${st.closer.slice(3).map(li).join("")}</ul></details>` : "");
+    })() : `<p>Nothing stands out by these rules in the latest filings.</p>`}
+    <details class="small"><summary>What is checked</summary><ul>
+      <li>Revenue lower than a year earlier in each of the last 3 quarters or more, or at least 20% higher in each</li>
+      <li>12-month result changed from profit to loss or from loss to profit; free cash flow changed from positive to negative or back</li>
+      <li>Net income over 12 months more than 1.5 times operating cash flow</li>
+      <li>Total debt became larger or smaller than cash and cash equivalents within a year; or net debt up by half or more in a year
+        (and by more than 10% of shareholders' equity)</li>
+      <li>Diluted share count (weighted average) up or down by 5% or more vs the same quarter a year earlier</li>
+      <li>8-K reports with Item 2.05 (exit or restructuring costs), 4.01 (change of auditor) or 4.02 (earlier statements no longer reliable) in the last 12 months</li>
+      <li>Insiders: any open-market purchases, or ${10} or more open-market sales, in the last 12 months</li>
+      <li>A valuation ratio (public float, latest 10-K cover) lower or higher than in each of its last 5 years (at least 4 with a figure)</li>
+      <li>Banks and lenders: the free cash flow, cash and net debt rules are not used</li>
+      </ul></details></section>`;
+}
+
 /* Section menu: a side menu on wide screens, a scrolling row of buttons on narrow ones; it stays on screen and
    marks the section you are in. */
-const NAV_NAMES = { glance: "At a glance", about: "What it does", growing: "Growing?", sells: "What it sells", profitable: "Profitable?",
+const NAV_NAMES = { closer: "Worth a closer look", glance: "At a glance", about: "What it does", growing: "Growing?", sells: "What it sells", profitable: "Profitable?",
   explain: "Why it changed", guidance: "Outlook", cash: "Cash", lending: "Lending", owes: "Owes vs has", shares: "Share count",
   valuation: "Valuation", insiders: "Insiders", holders: "Big holders", people: "Employees", where: "Locations",
   recent: "Recent filings", industry: "Vs industry", compare: "Compare", "all-numbers": "All numbers" };
 function sectionNav(st) {
-  const ids = ["glance", "about", ...st.sections.map((s) => s.id), "industry", "compare", "all-numbers"].filter((id) => document.getElementById(id));
+  const ids = ["closer", "glance", "about", ...st.sections.map((s) => s.id), "industry", "compare", "all-numbers"].filter((id) => document.getElementById(id));
   const nav = document.createElement("nav");
   nav.className = "sec-nav";
   nav.setAttribute("aria-label", "Sections of this page");
@@ -1034,6 +1061,7 @@ async function initStory() {
       ${onSite(co.ticker) ? starHTML(co.ticker) + removeHTML(co.ticker) : ""}</p>
     ${(SITE?.companies || []).find((c) => c.ticker === co.ticker)?.stale ? `<div class="note">This company's data was not updated in the latest run because it failed a safety check; the information below is from the previous update (${esc(co.updated)}).</div>` : ""}
     ${tilesHTML(co, st)}
+    ${closerHTML(st, co)}
     ${newerHTML(st)}
     ${glanceHTML(st, co)}
     <section class="card story" id="about"><div class="q-head"><h2>What does it do?</h2><span class="q-tools"><a class="to-top" href="#glance">↑ Top</a></span></div>${about}</section>

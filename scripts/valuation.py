@@ -221,6 +221,20 @@ def _trend(fin: dict, key: str, label: str) -> list | None:
     return parts + ["."]
 
 
+def flagged_8k(subs: dict, today: date, days: int = 365) -> list[tuple[str, str, str]]:
+    """[(filed, item, accession)] of 8-K reports in the last `days` days with Item 2.05, 4.01 or 4.02."""
+    r = subs.get("filings", {}).get("recent", {})
+    cut = (today - timedelta(days=days)).isoformat()
+    hits = []
+    for i, form in enumerate(r.get("form", [])):
+        if not str(form).startswith("8-K") or r["filingDate"][i] < cut:
+            continue
+        for c in (x.strip() for x in ((r.get("items") or [""] * (i + 1))[i] or "").split(",")):
+            if c in FLAG_ITEMS:
+                hits.append((r["filingDate"][i], c, r["accessionNumber"][i]))
+    return hits
+
+
 def checks(fin: dict, subs: dict, ins: dict | None, kind: str, today: date | None = None) -> list[dict]:
     """[{"section": id, "parts": sentence}] — facts only, no conclusion drawn."""
     today = today or date.today()
@@ -267,16 +281,7 @@ def checks(fin: dict, subs: dict, ins: dict | None, kind: str, today: date | Non
                     f"{'s' if b['count'] != 1 else ''}", *([" (", {"n": b["value"], "k": "money", "p": None, "c": "Calculated: sum of the Form 4 values"}, ")"] if b["count"] else []),
                     f", {sl['count']} open-market sale{'s' if sl['count'] != 1 else ''}",
                     *([" (", {"n": sl["value"], "k": "money", "p": None, "c": "Calculated: sum of the Form 4 values"}, ")"] if sl["count"] else []), "."]})
-    r = subs.get("filings", {}).get("recent", {})
-    cut = (today - timedelta(days=365)).isoformat()
-    hits = []
-    for i, form in enumerate(r.get("form", [])):
-        if not str(form).startswith("8-K") or r["filingDate"][i] < cut:
-            continue
-        codes = [c.strip() for c in (r.get("items", [""] * (i + 1))[i] or "").split(",")]
-        for c in codes:
-            if c in FLAG_ITEMS:
-                hits.append((r["filingDate"][i], c, r["accessionNumber"][i]))
+    hits = flagged_8k(subs, today)
     if hits:
         parts = ["8-K reports in the last 12 months with Item 2.05, 4.01 or 4.02: "]
         for j, (d, c, a) in enumerate(sorted(hits, reverse=True)):

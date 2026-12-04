@@ -23,6 +23,7 @@ from scripts.story import REPORT_FORMS, build_story, results_candidates
 from scripts.why import collect as collect_why
 from scripts.insiders import collect as collect_insiders
 from scripts.valuation import section as valuation_section
+from scripts.closer import closer_look
 from scripts.sec import ROOT
 from scripts.sector_map import SECTORS, sector_of
 from scripts.validate import check_company
@@ -152,6 +153,11 @@ def build_company(ticker, meta, today, now, offline, new_since):
     except Exception as e:  # only for the optional "newer filing" note
         print(f"!! {ticker}: quotes for newer results skipped ({type(e).__name__}: {e})")
     story = build_story(fin, kind, filings, today, quotes, why, ins, val, results)
+    try:
+        story["closer"] = closer_look(fin, kind, ins, val, subs, today)
+    except Exception as e:  # an optional list: never blocks the company's page, but is reported in the run's warnings
+        print(f"!! {ticker}: 'worth a closer look' skipped ({type(e).__name__}: {e})")
+        warnings.append(f"{ticker}: 'worth a closer look' could not be made ({type(e).__name__})")
 
     doc = {
         "ticker": ticker, "name": subs.get("name") or meta[ticker]["title"], "cik": cik,

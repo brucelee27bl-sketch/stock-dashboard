@@ -368,3 +368,5 @@ ul.checks { padding-left: 18px; } ul.checks li { margin: 6px 0; }
 .rbar-dot { position: absolute; top: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: var(--s1); border: 2px solid var(--surface); }
 @media (max-width: 760px) { .rcards { grid-template-columns: 1fr; } }
 .earn-box { margin-top: 12px; }
+.closer h2 { margin-top: 0; }
+#closer { scroll-margin-top: 12px; }
