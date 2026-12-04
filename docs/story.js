@@ -560,7 +560,7 @@ function autoRefresh(path, updated) {
     if (document.hidden || document.querySelector("dialog[open]")) return;
     const d = await load(path).catch(() => null);
     if (d && d.updated && updated && d.updated !== updated) {
-      const busy = document.activeElement?.matches("input, textarea, select") || document.querySelector("details[open]");
+      const busy = document.activeElement?.matches("input, textarea, select") || document.querySelector("details[open]:not(.rs-box)");
       if (!busy) {
         sessionStorage.setItem("keepScroll", String(window.scrollY));
         location.reload();
@@ -575,6 +575,217 @@ function autoRefresh(path, updated) {
       }
     }
   }, 5 * 60 * 1000);
+}
+
+/* ================= MY RESEARCH (private: this browser only) =================
+   Your own notes, checklist and positions. Saved only in this browser's storage (localStorage "myResearch"):
+   never sent to GitHub, the website or anyone else. The price for gain/loss comes from Finnhub with your own key. */
+const RESEARCH_KEY = "myResearch";
+const DEFAULT_CHECKS = ["I understand what it sells and who buys it", "I have read the latest 10-K (at least Item 1 and Item 1A)",
+  "I know why revenue went up or down", "I know whether it brings in cash", "I have looked at what it owes vs what it has",
+  "I have checked the share count (dilution / buybacks)", "I have read the insider trades and the latest 8-Ks"];
+const isObj = (x) => !!x && typeof x === "object" && !Array.isArray(x);
+/* Any stored or imported data is cleaned to the expected shape first, so a damaged file can never break a page. */
+function cleanResearch(d) {
+  const checklist = Array.isArray(d?.checklist) ? d.checklist.map((x) => String(x).trim()).filter(Boolean).slice(0, 50) : [];
+  const companies = {};
+  for (const [t, c] of Object.entries(isObj(d?.companies) ? d.companies : {})) {
+    if (!isObj(c) || !/^[A-Za-z0-9.\-]{1,12}$/.test(t)) continue;
+    const ticks = {};
+    if (isObj(c.ticks)) for (const [k, v] of Object.entries(c.ticks)) if (v === true) ticks[String(k)] = true;
+    const lots = (Array.isArray(c.lots) ? c.lots : []).map((l) => ({ date: typeof l?.date === "string" ? l.date.slice(0, 10) : "", shares: +l?.shares, price: +l?.price }))
+      .filter((l) => Number.isFinite(l.shares) && l.shares > 0 && Number.isFinite(l.price) && l.price >= 0);
+    companies[t.toUpperCase()] = { notes: typeof c.notes === "string" ? c.notes.slice(0, 100000) : "", ticks, lots, updated: Number.isFinite(+c.updated) ? +c.updated : undefined };
+  }
+  return { checklist: checklist.length ? checklist : DEFAULT_CHECKS.slice(), companies };
+}
+function loadResearch() {
+  try { return cleanResearch(JSON.parse(localStorage.getItem(RESEARCH_KEY) || "{}")); }
+  catch { return cleanResearch({}); }
+}
+function saveResearch(r) {
+  try { localStorage.setItem(RESEARCH_KEY, JSON.stringify(r)); return true; }
+  catch { alert("Could not save: this browser is not allowing the site to store data (for example in private browsing, or the storage is full)."); return false; }
+}
+function researchOf(r, t) { return r.companies[t] || (r.companies[t] = { notes: "", ticks: {}, lots: [] }); }
+const ticked = (c, x) => Object.prototype.hasOwnProperty.call(c.ticks || {}, x) && c.ticks[x] === true;
+function hasResearch(c, list) {
+  return !!c && (!!(c.notes || "").trim() || (c.lots || []).length > 0 || (list || []).some((x) => ticked(c, x)));
+}
+const lastExport = () => localStorage.getItem("myResearchExported");
+
+function exportResearch() {
+  const blob = new Blob([JSON.stringify(loadResearch(), null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `my-research-${new Date().toISOString().slice(0, 10)}.json`;
+  try { localStorage.setItem("myResearchExported", new Date().toISOString().slice(0, 10)); } catch { /* not essential */ }
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+function importResearch(done) {
+  const inp = document.createElement("input");
+  inp.type = "file"; inp.accept = ".json,application/json";
+  inp.onchange = async () => {
+    try {
+      const f = inp.files[0];
+      if (!f) return;
+      if (f.size > 5e6) throw new Error("the file is too large");
+      const d = JSON.parse(await f.text());
+      if (!isObj(d) || !isObj(d.companies)) throw new Error("not a My research file");
+      if (!confirm("Replace the notes, checklist and positions in this browser with the ones in this file?")) return;
+      if (saveResearch(cleanResearch(d))) done && done();
+    } catch (e) { alert("Could not read that file: " + e.message); }
+  };
+  inp.click();
+}
+
+const privateNote = () => `<p class="small third-party">Private — saved only in this browser on this device. Not on the website, not on GitHub, not sent anywhere.
+  To move it to another device (or keep a backup), use “Export” here and “Import” there. Clearing this browser's site data deletes it.
+  ${lastExport() ? `Last exported ${esc(lastExport())}.` : "Not exported yet."}</p>`;
+
+function researchSectionHTML() {
+  return `<section class="card story" id="research"><div class="q-head"><h2><span class="q-ico" aria-hidden="true">📝</span>My research (private)</h2>
+    <span class="q-tools"><a class="to-top" href="#glance">↑ Top</a></span></div><div id="research-root"></div></section>`;
+}
+
+function initResearch(co, root) {
+  const t = co.ticker;
+  let quote = null, tm = null, pending = null, redrawLater = false;
+  const flush = () => {  // save notes typed in the last moment (before a redraw, or when leaving the page)
+    clearTimeout(tm);
+    if (pending == null) return;
+    const r2 = loadResearch(), c2 = researchOf(r2, t);
+    c2.notes = pending; c2.updated = Date.now(); pending = null; saveResearch(r2);
+  };
+  window.addEventListener("pagehide", flush);
+  const draw = () => {
+    flush();
+    redrawLater = false;
+    const r = loadResearch(), c = researchOf(r, t);
+    const done = r.checklist.filter((x) => ticked(c, x)).length;
+    const lots = c.lots || [];
+    const sh = lots.reduce((a, l) => a + l.shares, 0), cost = lots.reduce((a, l) => a + l.shares * l.price, 0);
+    const money = (v) => esc(fmt(v, "eps"));
+    const big = (v) => (Math.abs(v) >= 1e6 ? esc(fmt(v, "money")) : (v < 0 ? "−" : "") + "$" + Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+    let pos = "";
+    if (lots.length) {
+      const rows = lots.map((l, i) => `<tr><td data-l="Date">${esc(l.date || "—")}</td><td data-l="Shares">${esc(l.shares.toLocaleString("en-US"))}</td>
+        <td data-l="Price paid">${money(l.price)}</td><td data-l="Cost">${big(l.shares * l.price)}</td>
+        <td data-l=""><button class="btn" data-rm-lot="${i}" title="Delete this purchase">✕</button></td></tr>`).join("");
+      let now = "";
+      if (quote?.c) {
+        const val = sh * quote.c, gain = val - cost, pct = cost ? gain / cost : null;
+        const dir = gain > 0 ? "up" : gain < 0 ? "down" : "";
+        const when = quote.t ? new Date(quote.t * 1000).toLocaleString() : "";
+        now = `<p>At the latest price of <b>${money(quote.c)}</b> (Finnhub, third party${when ? `, ${esc(when)}` : ""}; may be delayed) your ${esc(sh.toLocaleString("en-US"))} shares are worth <b>${big(val)}</b>
+          <span class="calc" title="shares × latest price">Calculated</span>: ${dir ? `<span class="dir ${dir}">${dir === "up" ? "↑" : "↓"}</span> ` : ""}
+          <b>${big(gain)}</b> (${pct != null ? esc((pct * 100).toFixed(1).replace("-", "−")) + "%" : "—"}) vs the ${big(cost)} you paid. <span class="small muted">Before fees, dividends and taxes.</span></p>`;
+      } else if (quote?.error) now = `<p class="nr">Today's value not shown: ${esc(quote.error)}.</p>`;
+      else if (!localStorage.getItem(LIVE_KEY)) now = `<p class="small muted">Add your Finnhub key (in the Valuation section) to see today's value and gain or loss.</p>`;
+      pos = `<div class="table-wrap stack"><table><thead><tr><th scope="col">Date bought</th><th scope="col">Shares</th><th scope="col">Price paid</th><th scope="col">Cost</th><th scope="col"></th></tr></thead>
+        <tbody>${rows}</tbody></table></div>
+        <p>In total: <b>${esc(sh.toLocaleString("en-US"))} shares</b> for <b>${big(cost)}</b>${sh ? `, an average of ${money(cost / sh)} a share` : ""}
+          <span class="calc" title="added up from the purchases you entered">Calculated</span>.</p>${now}`;
+    }
+    const wasOpen = root.querySelector("details")?.open;
+    const has = hasResearch(c, r.checklist);
+    root.innerHTML = `<details class="rs-box" ${wasOpen ?? has ? "open" : ""}><summary><b>${has ? "Show / hide my notes" : "Add my own notes, checklist or purchases"}</b>
+      <span class="muted small">— private, this browser only</span></summary>${privateNote()}
+      <h3 class="sub-q">My notes</h3>
+      <textarea id="rs-notes" rows="5" style="width:100%;box-sizing:border-box;font:inherit" placeholder="Why am I looking at this company? What would change my mind? What do I still need to check?">${esc(c.notes || "")}</textarea>
+      <p class="small muted" id="rs-saved">${c.updated ? `Last saved ${esc(new Date(c.updated).toLocaleString())}` : "Saved automatically as you type."}</p>
+      <h3 class="sub-q">My checklist <span class="muted small">(${done} of ${r.checklist.length} ticked)</span></h3>
+      <ul class="plain">${r.checklist.map((x, i) => `<li><label><input type="checkbox" data-tick="${i}" ${ticked(c, x) ? "checked" : ""}> ${esc(x)}</label></li>`).join("")}</ul>
+      <p class="small"><button class="btn" id="rs-edit-list">Edit my checklist</button> <span class="muted">— the same list is used for every company</span></p>
+      <div id="rs-list-editor" hidden><textarea rows="8" style="width:100%;box-sizing:border-box;font:inherit">${esc(r.checklist.join("\n"))}</textarea>
+        <p class="small muted">One item per line.</p><p><button class="btn" id="rs-list-save">Save checklist</button> <button class="btn" id="rs-list-cancel">Cancel</button></p></div>
+      <h3 class="sub-q">My position <span class="muted small">(optional)</span></h3>
+      ${pos || `<p class="small muted">No purchases entered.</p>`}
+      <form id="rs-lot" class="small" style="display:flex;flex-wrap:wrap;gap:8px;align-items:end">
+        <label>Date bought<br><input type="date" name="date"></label>
+        <label>Shares<br><input type="number" name="shares" min="0" step="any" required style="width:8em"></label>
+        <label>Price paid per share ($)<br><input type="number" name="price" min="0" step="any" required style="width:8em"></label>
+        <button class="btn" type="submit">Add purchase</button></form>
+      <p class="small"><button class="btn" id="rs-export">Export all my research</button> <button class="btn" id="rs-import">Import</button>
+        ${has ? `<button class="btn" id="rs-clear">Delete my research for ${esc(t)}</button>` : ""}</p></details>`;
+    $("#rs-notes", root).oninput = (e) => {
+      clearTimeout(tm);
+      pending = e.target.value;
+      tm = setTimeout(() => { flush(); const s = $("#rs-saved", root); if (s) s.textContent = "Saved " + new Date().toLocaleTimeString(); }, 400);
+    };
+    root.querySelectorAll("[data-tick]").forEach((b) => (b.onchange = () => {
+      const r2 = loadResearch(), c2 = researchOf(r2, t);
+      c2.ticks[r2.checklist[+b.dataset.tick]] = b.checked; c2.updated = Date.now(); saveResearch(r2); draw();
+    }));
+    root.querySelectorAll("[data-rm-lot]").forEach((b) => (b.onclick = () => {
+      if (!confirm("Delete this purchase?")) return;
+      const r2 = loadResearch(), c2 = researchOf(r2, t);
+      c2.lots.splice(+b.dataset.rmLot, 1); saveResearch(r2); draw();
+    }));
+    $("#rs-lot", root).onsubmit = (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target), shares = +f.get("shares"), price = +f.get("price");
+      if (!(shares > 0) || !(price >= 0)) return;
+      const r2 = loadResearch(), c2 = researchOf(r2, t);
+      c2.lots = c2.lots || []; c2.lots.push({ date: f.get("date") || "", shares, price }); c2.updated = Date.now(); saveResearch(r2);
+      draw(); getQuote();
+    };
+    const ed = $("#rs-list-editor", root);
+    $("#rs-edit-list", root).onclick = () => { ed.hidden = false; ed.querySelector("textarea").focus(); };
+    $("#rs-list-cancel", root).onclick = () => { ed.hidden = true; };
+    $("#rs-list-save", root).onclick = () => {
+      const items = ed.querySelector("textarea").value.split("\n").map((x) => x.trim()).filter(Boolean);
+      if (!items.length) return;
+      flush();
+      const r2 = loadResearch(); r2.checklist = items;
+      for (const c2 of Object.values(r2.companies)) for (const k of Object.keys(c2.ticks)) if (!items.includes(k)) delete c2.ticks[k];  // no hidden old ticks
+      saveResearch(r2); draw();
+    };
+    $("#rs-export", root).onclick = exportResearch;
+    $("#rs-import", root).onclick = () => importResearch(() => { quote = null; draw(); getQuote(); });
+    const clr = $("#rs-clear", root);
+    if (clr) clr.onclick = () => { if (confirm(`Delete your notes, ticks and purchases for ${t}?`)) { const r2 = loadResearch(); delete r2.companies[t]; saveResearch(r2); quote = null; draw(); } };
+  };
+  const getQuote = async () => {
+    const key = localStorage.getItem(LIVE_KEY), c = loadResearch().companies[t];
+    if (!key || !(c?.lots || []).length) { if (quote) { quote = null; safeDraw(); } return; }
+    try {
+      const r = await fetch(`https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(t.replace(/-/g, "."))}&token=${encodeURIComponent(key)}`, { cache: "no-store" });
+      if (!r.ok) throw new Error(`Finnhub answered ${r.status}`);
+      const q = await r.json();
+      quote = q?.c ? q : { error: "Finnhub has no current price for this ticker" };
+    } catch (e) { quote = { error: e.message }; }
+    safeDraw();
+  };
+  // never redraw while you are typing in the box: wait until you leave it
+  const safeDraw = () => { if (root.contains(document.activeElement)) redrawLater = true; else draw(); };
+  root.addEventListener("focusout", () => setTimeout(() => { if (redrawLater && !root.contains(document.activeElement)) draw(); }, 0));
+  draw();
+  getQuote();
+  window.addEventListener("finnhub-key", getQuote);
+}
+
+/* Home page: which companies you have notes / ticks / purchases for (this browser only). */
+function myResearchHTML(cos) {
+  const r = loadResearch();
+  const mine = Object.entries(r.companies).filter(([, c]) => hasResearch(c, r.checklist)).sort(([a], [b]) => a.localeCompare(b));
+  if (!mine.length) return `<p class="small muted">📝 Tip: each company page has a private “My research” box for your own notes, checklist and purchases (saved only in this browser).
+    <button class="btn" id="rs-import-home">Import my research</button></p>`;
+  const name = (t) => cos.find((c) => c.ticker === t)?.name || "";
+  return `<div class="live-box"><b>📝 My research (private — this browser only)</b>
+    <ul class="plain">${mine.map(([t, c]) => {
+      const done = r.checklist.filter((x) => ticked(c, x)).length, sh = c.lots.reduce((a, l) => a + l.shares, 0);
+      return `<li><a href="company.html?t=${encodeURIComponent(t)}#research"><b>${esc(t)}</b></a> <span class="muted">${esc(name(t))}</span> —
+        checklist ${done} of ${r.checklist.length}${sh ? ` · ${esc(sh.toLocaleString("en-US"))} shares entered` : ""}${(c.notes || "").trim() ? " · notes" : ""}</li>`;
+    }).join("")}</ul>
+    <p class="small"><button class="btn" id="rs-export-home">Export all my research</button> <button class="btn" id="rs-import-home">Import</button>
+      <span class="muted">${lastExport() ? `Last exported ${esc(lastExport())}` : "Not exported yet"} — clearing this browser's site data deletes it.</span></p></div>`;
+}
+function wireResearchHome(cos) {
+  const ex = $("#rs-export-home"), im = $("#rs-import-home");
+  if (ex) ex.onclick = exportResearch;
+  if (im) im.onclick = () => importResearch(() => location.reload());
 }
 
 /* ================= HOME PAGE ================= */
@@ -595,12 +806,14 @@ async function initHome() {
     <p class="sub">Each page explains how the company is doing, in plain words, using only its own official SEC filings.
       Click any number to see the filing it comes from. Click any underlined word marked ⓘ for a simple explanation.</p>
     ${KEY_HTML}
+    ${myResearchHTML(cos)}
     ${companyListHTML(cos)}
     <p class="small muted">To add any other US-listed company, use the search box at the top. To remove one, open its page and press "✕ Remove from my site". To see how whole sectors are doing, open <a href="sectors.html">Sectors</a>; to look for companies by their figures, open <a href="find.html">Find companies</a>.</p>
     ${(w.notUpdated || []).length ? `<div class="note">Not updated today (the data failed a safety check, so the previous data is shown):
       ${w.notUpdated.map(esc).join("; ")}</div>` : ""}
     <h2>Company reports filed in the last 30 days</h2><div class="card">${newHTML}</div>`;
   $("main").innerHTML = html;
+  wireResearchHome(cos);
   autoRefresh("data/watchlist.json", w.updated);
 }
 
@@ -785,14 +998,14 @@ function closerHTML(st, co) {
 
 /* Section menu: a side menu on wide screens, a scrolling row of buttons on narrow ones; it stays on screen and
    marks the section you are in. */
-const NAV_NAMES = { "earn-root": "Next earnings (private)", closer: "Worth a closer look", glance: "At a glance", about: "What it does", growing: "Growing?", sells: "What it sells", profitable: "Profitable?",
+const NAV_NAMES = { research: "My research (private)", "earn-root": "Next earnings (private)", closer: "Worth a closer look", glance: "At a glance", about: "What it does", growing: "Growing?", sells: "What it sells", profitable: "Profitable?",
   explain: "Why it changed", guidance: "Outlook", cash: "Cash", lending: "Lending", owes: "Owes vs has", shares: "Share count",
   valuation: "Valuation", insiders: "Insiders", holders: "Big holders", people: "Employees", where: "Locations", risks: "Risks",
   recent: "Recent filings", industry: "Vs industry", compare: "Compare", "all-numbers": "All numbers" };
 function sectionNav(st) {
   const hasKey = !!localStorage.getItem(LIVE_KEY);
   const ids = ["closer", "glance", "about", ...st.sections.map((s) => s.id).flatMap((id) => (id === "valuation" && hasKey ? [id, "earn-root"] : [id])),
-    "industry", "compare", "all-numbers"].filter((id) => document.getElementById(id));
+    "research", "industry", "compare", "all-numbers"].filter((id) => document.getElementById(id));
   const nav = document.createElement("nav");
   nav.className = "sec-nav";
   nav.setAttribute("aria-label", "Sections of this page");
@@ -1117,6 +1330,7 @@ async function initStory() {
     ${KEY_HTML}
     ${bigStripHTML(st.bigChanges || [], co.cik)}
     <div id="sections"></div>
+    ${researchSectionHTML()}
     <section class="card story acc" style="--sec: var(--s4)" id="industry"><div class="q-head"><h2><span class="q-ico">🏭</span>How does it compare with its industry?</h2>
       <button class="btn btn-info" id="ind-words">ⓘ What do these words mean?</button></div>
       <div id="industry-root"><p class="muted">Loading industry figures…</p></div></section>
@@ -1201,6 +1415,7 @@ async function initStory() {
   const vsec = st.sections.find((s) => s.id === "valuation");
   if (vsec && $("#live-root")) initLive(vsec, co, $("#live-root"));
   if ($("#earn-root")) initEarnings(co, $("#earn-root"));
+  if ($("#research-root")) initResearch(co, $("#research-root"));
   autoRefresh(`data/${co.ticker}.json`, co.updated);
 
   const sectors = await load("data/sectors.json").catch(() => null);
