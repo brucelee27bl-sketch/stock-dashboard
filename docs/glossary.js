@@ -48,6 +48,8 @@ const GLOSSARY = {
   equity: { t: "Shareholders' equity", d: "What the company owns (assets) minus what it owes (liabilities) — in accounting terms, the part of the company that belongs to its shareholders. It is a book value, not the stock market value. Large buybacks can reduce it.", s: "fin" },
   assets: { t: "Total assets", d: "Everything the company owns or is owed that has value: cash, investments, money customers owe, inventory, buildings, equipment and more.", s: "fin" },
   debt_to_equity: { t: "Debt-to-equity", d: "Total debt divided by shareholders\' equity. For example 0.5× means $0.50 of borrowed money for every $1 of equity. Note: some textbooks (including the SEC\'s beginners\' guide) use total liabilities instead of total debt; this site uses total debt (borrowings) only.", s: "site" },
+  roic: { t: "Return on invested capital (ROIC)", d: "How much profit from the main business, after tax, a company makes for each $1 put into it — by shareholders (equity) and by lenders (debt), minus the cash it holds. This site calculates it as operating income × (1 − the company's own tax rate) ÷ the average invested capital over the year. Cash here is cash and cash equivalents only. A company that grew by buying others carries the purchase price (goodwill) in its equity, which makes invested capital larger and this figure lower. It says nothing about the share price.", s: "site" },
+  sbc: { t: "Stock-based pay", d: "Pay given to employees in shares or options instead of cash. It adds new shares (so each existing share is a smaller part of the company) even though no cash leaves the business. Many companies leave it out of their \"adjusted\" earnings; the earnings in the 10-K and 10-Q include it.", s: "site" },
   roe: { t: "Return on equity", d: "Net income divided by average shareholders' equity — how much profit the company made relative to the shareholders' money in the business.", s: "site" },
   deposits: { t: "Deposits", d: "Money customers keep in their accounts with a bank. The bank owes this money back to customers, and uses it to fund its lending.", s: "own" },
   net_interest_income: { t: "Net interest income", d: "Interest a bank or lender earns on its loans and investments, minus the interest it pays on deposits and borrowings.", s: "own" },
@@ -97,7 +99,7 @@ const METRIC_TERM = {
   loansHeldForSale: "loans_hfs", loansHeldForInvestment: "loans_hfi", sharesOutstanding: "shares_outstanding",
   ocf: "ocf", capex: "capex", fcf: "fcf", acquisitions: "acquisitions", buybacks: "buybacks",
   grossMargin: "gross_margin", operatingMargin: "operating_margin", netMargin: "net_margin",
-  debtToEquity: "debt_to_equity", roe: "roe",
+  debtToEquity: "debt_to_equity", roe: "roe", roic: "roic", sbc: "sbc", sbcShare: "sbc",
 };
 
 /* A word with a small ⓘ; clicking it opens the explanation. */

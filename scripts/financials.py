@@ -109,6 +109,9 @@ LABELS = {
     "fcf": "Free cash flow",
     "acquisitions": "Acquisition spending",
     "buybacks": "Share buybacks",
+    "sbc": "Stock-based pay (non-cash)",
+    "sbcShare": "Stock-based pay ÷ revenue",
+    "roic": "Return on invested capital",
     "da": "Depreciation and amortization",
     "grossMargin": "Gross margin",
     "operatingMargin": "Operating margin",
@@ -280,6 +283,16 @@ def _da_maps(facts: dict) -> list[tuple[str, dict]]:
             if k not in comp or f["v"] > comp[k]["v"]:
                 comp[k] = f
     return [("da", comp)] if comp else []
+
+
+def _sbc_maps(facts: dict) -> list[tuple[str, dict]]:
+    """Stock-based pay from the cash-flow statement (ShareBasedCompensation). The income-statement expense tag is used
+    only for a company that never reports the cash-flow line, so quarters are never mixed from the two definitions."""
+    cf = tag_map(facts, "ShareBasedCompensation", "USD", False)
+    if cf:
+        return [("ShareBasedCompensation", cf)]
+    alt = tag_map(facts, "AllocatedShareBasedCompensationExpense", "USD", False)
+    return [("AllocatedShareBasedCompensationExpense", alt)] if alt else []
 
 
 def _debt_map(facts: dict) -> dict:
@@ -475,6 +488,7 @@ def extract(facts: dict) -> dict:
     dur_tags = {k: tag_maps(facts, tags, "USD", False) for k, tags in ADDITIVE.items()}
     dur_tags["capex"] = _capex_maps(facts)
     dur_tags["da"] = _da_maps(facts)
+    dur_tags["sbc"] = _sbc_maps(facts)
     non_tags = {k: tag_maps(facts, tags, unit, False) for k, (tags, unit) in NON_ADDITIVE.items()}
     dur = {k: merge(v) for k, v in dur_tags.items()}
     nonadd = {k: merge(v) for k, v in non_tags.items()}

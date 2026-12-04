@@ -4,7 +4,7 @@ from __future__ import annotations
 
 ADDITIVE_KEYS = ["revenue", "grossProfit", "operatingIncome", "pretaxIncome", "incomeTax", "netIncome",
                  "netInterestIncome", "noninterestIncome", "ocf", "capex", "fcf",
-                 "acquisitions", "buybacks", "debtIssued", "debtRepaid", "dividends", "restructuring", "da"]
+                 "acquisitions", "buybacks", "debtIssued", "debtRepaid", "dividends", "restructuring", "da", "sbc"]
 GROWTH_KEYS = ADDITIVE_KEYS + ["epsDiluted", "dilutedShares", "cash", "totalDebt", "equity",
                                "sharesOutstanding", "deposits", "loansHeldForSale", "loansHeldForInvestment"]
 
@@ -38,6 +38,8 @@ def add_derived(row: dict) -> None:
             if num in v:
                 v[key] = _calc(v[num]["v"] / rev["v"],
                                f"Calculated: {num_label(num)} ÷ revenue", v[num], rev, unit="ratio")
+    if rev and rev["v"] > 0 and "sbc" in v:
+        v["sbcShare"] = _calc(v["sbc"]["v"] / rev["v"], "Calculated: stock-based pay ÷ revenue", v["sbc"], rev, unit="ratio")
     if "totalDebt" in v and "equity" in v and v["equity"]["v"] > 0:
         v["debtToEquity"] = _calc(v["totalDebt"]["v"] / v["equity"]["v"],
                                   "Calculated: total debt ÷ shareholders' equity",
@@ -135,6 +137,40 @@ def add_annual_roe(years: list[dict]) -> None:
                                  v["netIncome"], v["equity"], prev["values"]["equity"], unit="ratio")
 
 
+def add_annual_roic(years: list[dict]) -> None:
+    """Return on invested capital per fiscal year (Calculated): operating income after the company's own tax rate,
+    ÷ the average of invested capital (shareholders' equity + total debt − cash) at the start and end of the year.
+    The tax rate is income tax ÷ income before taxes, kept between 0% and 50%; 0% when there was no taxable profit.
+    Not calculated without the tax figures, or when invested capital is zero or below."""
+    never_debt = not any("totalDebt" in y["values"] for y in years)
+    for prev, cur in zip(years, years[1:]):
+        if cur["fy"] != prev["fy"] + 1:
+            continue
+        v, pv = cur["values"], prev["values"]
+        oi, tax, pre = v.get("operatingIncome"), v.get("incomeTax"), v.get("pretaxIncome")
+        if not oi or not tax or not pre:
+            continue
+        raw = tax["v"] / pre["v"] if pre["v"] > 0 else None
+        rate = 0.0 if raw is None or oi["v"] <= 0 else min(max(raw, 0.0), 0.5)
+        rate_note = ("no tax used: operating loss" if oi["v"] <= 0 else "no tax used: no taxable profit" if raw is None
+                     else "no tax used: the company had a tax benefit" if raw < 0
+                     else f"tax rate capped at 50% (the company's own was {raw * 100:.0f}%)" if raw > 0.5
+                     else f"the company's own tax rate {rate * 100:.0f}%")
+
+        def invested(x):
+            if "equity" not in x or "cash" not in x or ("totalDebt" not in x and not never_debt):
+                return None
+            return x["equity"]["v"] + (x["totalDebt"]["v"] if "totalDebt" in x else 0.0) - x["cash"]["v"]
+        a, b = invested(v), invested(pv)
+        if a is None or b is None or a <= 0 or b <= 0 or v["equity"]["v"] <= 0 or pv["equity"]["v"] <= 0:
+            continue  # invested capital (or equity) zero or below at either date: an average would not mean much
+        facts = [f for f in (oi, tax, pre, v["equity"], v["cash"], pv["equity"], pv["cash"], v.get("totalDebt"), pv.get("totalDebt")) if f]
+        v["roic"] = _calc(oi["v"] * (1 - rate) / ((a + b) / 2),
+                          f"Calculated: operating income × (1 − tax rate; {rate_note}) ÷ average invested capital "
+                          "(shareholders' equity + total debt − cash and cash equivalents, start and end of year)"
+                          + ("; no total-debt line reported: counted as 0" if never_debt else ""), *facts, unit="ratio")
+
+
 def add_cagr(years: list[dict]) -> None:
     """Compound annual revenue growth over 3 and 5 years (Calculated). Only when both
     end-points are reported, positive, and the years are consecutive fiscal years."""
@@ -154,6 +190,7 @@ def enrich(fin: dict) -> dict:
     for r in fin["annual"] + fin["quarterly"]:
         add_derived(r)
     add_annual_roe(fin["annual"])
+    add_annual_roic(fin["annual"])
     add_cagr(fin["annual"])
     add_growth(fin["annual"], quarterly=False)
     add_growth(fin["quarterly"], quarterly=True)

@@ -103,6 +103,19 @@ def closer_look(fin: dict, kind: str, ins: dict | None, val: dict | None, subs: 
         if sq and abs(sh["yoy"]) >= SHARES:
             out.append({"id": "shares-up" if sh["yoy"] > 0 else "shares-down", "section": "shares", "parts": [f"The diluted share count (weighted average) for {_when(sq)} was ",
                         _pct(sh["yoy"], (sq["values"].get("dilutedShares") or {}).get("p")), " compared with the same quarter a year earlier."]})
+    # 6b. stock-based pay: 10% of revenue or more, or a change of 3 percentage points or more in a year (12 months)
+    if last:
+        t, ty = last.get("ttm") or {}, ((ya or {}).get("ttm") or {}) if qs else {}
+        s, r, sy, ry = t.get("sbc"), t.get("revenue"), ty.get("sbc"), ty.get("revenue")
+        if s and r and r["v"] > 0:
+            share = s["v"] / r["v"]
+            prev = sy["v"] / ry["v"] if sy and ry and ry["v"] > 0 else None
+            if share >= 0.10 or (prev is not None and abs(share - prev) >= 0.03):
+                out.append({"id": "sbc-high" if share >= 0.10 else ("sbc-up" if share > prev else "sbc-down"), "section": "profitable",
+                            "parts": [f"Stock-based pay over the 12 months to {_when(last)} was ",
+                                      {"n": share, "k": "pct", "p": s.get("p"), "c": "Calculated: stock-based pay ÷ revenue, last 12 months"},
+                                      " of revenue", *([" (", {"n": prev, "k": "pct", "p": sy.get("p"), "c": "Calculated: the 12 months before"},
+                                                        " in the 12 months before)"] if prev is not None else []), "."]})
     # 7. 8-K items the company itself reported
     for d, c, a in sorted(flagged_8k(subs, today), reverse=True):
         out.append({"id": f"8k-{a}-{c}", "section": "recent", "parts": [f"8-K report filed {d}: Item {c} ({FLAG_ITEMS[c]}) — ",

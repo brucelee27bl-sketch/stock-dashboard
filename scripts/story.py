@@ -263,9 +263,28 @@ def profitable(fin, kind, why=None):
         s.append(_ok(flat("Over the last 12 months, net income was ", money_word(t),
                           opt(ty, "; in the 12 months before it was ", money_word(ty) if ty else None),
                           f" (this includes {last['label']}'s items noted above)." if notes else ".")))
+    # stock-based pay (shares given to employees): a real cost that "adjusted" earnings often leave out
+    ts, tys, tr, tyr = (last.get("ttm", {}).get("sbc"), (ya or {}).get("ttm", {}).get("sbc"),
+                        last.get("ttm", {}).get("revenue"), (ya or {}).get("ttm", {}).get("revenue"))
+    if ts and tr and tr["v"] > 0:
+        sh = {"v": ts["v"] / tr["v"], "p": ts.get("p"), "c": "Calculated: stock-based pay ÷ revenue, last 12 months"}
+        shy = {"v": tys["v"] / tyr["v"], "p": tys.get("p"), "c": "Calculated: stock-based pay ÷ revenue, the 12 months before"} \
+            if tys and tyr and tyr["v"] > 0 else None
+        s.append(_ok(flat(T("sbc", "Stock-based pay"), " (shares and options given to employees, a cost paid in shares instead of cash) "
+                          "over the last 12 months was ", N(ts), ", or ", N(sh, "pct"), " of revenue",
+                          opt(shy, " (", N(shy, "pct") if shy else None, " in the 12 months before)"), ".")))
+    if kind != "bank":
+        ay = [a for a in fin.get("annual", []) if a["values"].get("roic")]
+        if ay:
+            a1, a0 = ay[-1], (ay[-2] if len(ay) > 1 and ay[-2]["fy"] == ay[-1]["fy"] - 1 else None)
+            s.append(_ok(flat(f"In {a1['label']} the ", T("roic", "return on invested capital"), " was ",
+                              N(a1["values"]["roic"], "pct"),
+                              opt(a0, f" ({a0['label'] if a0 else ''}: ", N(a0["values"]["roic"], "pct") if a0 else None, ")"),
+                              " — operating profit after tax for every $1 of shareholders' equity and debt, minus cash"
+                              + (" (below zero: an operating loss)." if a1["values"]["roic"]["v"] < 0 else "."))))
     return {"id": "profitable", "question": "Is it profitable?",
             "terms": ["net_income", "net_margin", "operating_income", "operating_margin", "pretax_income",
-                      "income_tax", "tax_benefit", "valuation_allowance", "ttm"],
+                      "income_tax", "tax_benefit", "valuation_allowance", "ttm", "sbc", "roic"],
             "notes": notes,
             "sentences": [x for x in s if x],
             "chart": {"title": "Net income each quarter (last 5 years)", "type": "bar", "kind": "money",

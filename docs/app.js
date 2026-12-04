@@ -18,7 +18,7 @@ async function load(path) {
 /* ---------- formatting ---------- */
 const KIND = {
   epsDiluted: "eps", epsBasic: "eps", dilutedShares: "shares", sharesOutstanding: "shares",
-  grossMargin: "pct", operatingMargin: "pct", netMargin: "pct", roe: "pct", debtToEquity: "x",
+  grossMargin: "pct", operatingMargin: "pct", netMargin: "pct", roe: "pct", roic: "pct", sbcShare: "pct", debtToEquity: "x",
   revenueCagr3: "pct", revenueCagr5: "pct",
 };
 const kindOf = (k) => KIND[k] || "money";
@@ -284,10 +284,10 @@ function debounce(fn, ms) { let t; return () => { clearTimeout(t); t = setTimeou
 const SECTIONS = [
   ["Income statement", ["revenue", "netInterestIncome", "noninterestIncome", "grossProfit", "operatingIncome", "pretaxIncome", "incomeTax", "netIncome", "epsDiluted", "epsBasic", "dilutedShares"]],
   ["Balance sheet (end of period)", ["cash", "totalDebt", "netDebt", "equity", "assets", "deposits", "loansHeldForSale", "loansHeldForInvestment", "sharesOutstanding"]],
-  ["Cash flow", ["ocf", "capex", "fcf", "acquisitions", "buybacks"]],
-  ["Ratios", ["grossMargin", "operatingMargin", "netMargin", "debtToEquity", "roe"]],
+  ["Cash flow", ["ocf", "capex", "fcf", "acquisitions", "buybacks", "sbc"]],
+  ["Ratios", ["grossMargin", "operatingMargin", "netMargin", "debtToEquity", "roe", "roic", "sbcShare"]],
 ];
-const FLOW = new Set(["revenue", "netInterestIncome", "noninterestIncome", "grossProfit", "operatingIncome", "pretaxIncome", "netIncome", "ocf", "capex", "fcf", "acquisitions", "buybacks", "epsDiluted", "epsBasic"]);
+const FLOW = new Set(["revenue", "netInterestIncome", "noninterestIncome", "grossProfit", "operatingIncome", "pretaxIncome", "netIncome", "ocf", "capex", "fcf", "acquisitions", "buybacks", "sbc", "epsDiluted", "epsBasic"]);
 const DEFS = {
   loansHeldForSale: "As tagged in the filing data (LoansReceivableHeldForSaleAmount).",
   loansHeldForInvestment: "Only loans held for investment carried at amortized cost (net of allowance). Loans held for investment at fair value may be reported under a company-specific label that is not in the standard SEC data — see the balance sheet in the latest filing.",
@@ -297,6 +297,9 @@ const DEFS = {
   totalDebt: "Borrowings on the balance sheet (short- and long-term). Excludes lease liabilities.",
   netDebt: "Total debt minus cash and cash equivalents (Calculated). Negative = more cash than debt.",
   fcf: "Operating cash flow minus capital expenditures (Calculated).",
+  roic: "Annual only: operating income × (1 − the company's own tax rate) ÷ average invested capital (shareholders' equity + total debt − cash and cash equivalents, start and end of year). Calculated. Not shown when invested capital or equity is zero or below at either date, or for banks and lenders.",
+  sbc: "Shares and options given to employees as pay, from the cash flow statement (where it is added back because no cash is paid); the income-statement figure only when the company does not report that line.",
+  sbcShare: "Stock-based pay ÷ revenue. Calculated.",
   roe: "Annual: net income ÷ average equity (start and end of year). Quarterly view: last 12 months' net income ÷ average equity now and a year earlier. Calculated.",
   dilutedShares: "Weighted-average diluted shares used for EPS. Not reported separately for Q4.",
   epsDiluted: "As reported. Q4 is not reported separately in the data and cannot be calculated exactly, so it shows Not reported.",
@@ -349,7 +352,7 @@ function renderDetails(co, root) {
     let html = `<thead><tr><th>${st.view === "annual" ? "Fiscal year" : "Fiscal quarter"}</th>${cols.map((r) =>
       `<th>${esc(r.label)}<span class="dates">${esc(r.start)} → ${esc(r.end)}</span></th>`).join("")}</tr></thead><tbody>`;
     for (const [title, keys] of SECTIONS) {
-      const ks = keys.filter(has);
+      const ks = keys.filter(has).filter((k) => !(co.kind === "bank" && k === "roic"));  // ROIC says little about lenders
       if (!ks.length) continue;
       html += `<tr class="section"><td colspan="${cols.length + 1}">${title}</td></tr>`;
       for (const k of ks) {
