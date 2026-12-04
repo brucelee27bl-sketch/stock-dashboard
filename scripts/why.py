@@ -283,6 +283,148 @@ def properties(paras: list[str]) -> list[str]:
             and not re.search(r"\b(believe|expect|anticipate|intend|plan)s?\b|\bwill be\b|\badequate\b|\bsuitable\b", s, re.I)]
 
 
+# ---- risk factors: headings of Item 1A, this 10-K vs the previous one --------------------------------
+# Each risk in a 10-K starts with a heading printed in bold or italics (sometimes run in at the start of the
+# paragraph and ending with ":"). The headings are read from that styling in the filing's HTML.
+from html.parser import HTMLParser
+
+CP1252 = str.maketrans({"\x91": "‘", "\x92": "’", "\x93": "“", "\x94": "”", "\x96": "–", "\x97": "—", "\x95": "•", "\x85": "…"})
+_BLOCK = {"p", "div", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6", "table", "td"}   # <br> is a space, not a new block
+_VOID = {"br", "img", "hr", "meta", "input", "link", "col", "wbr"}
+RISK_START = re.compile(r"^item\s*1a\.?\s*[-–—:]?\s*risk\s*factors[.:]?$", re.I)
+RISK_STOP = re.compile(r"^item\s*(1b|1c|2)\b", re.I)
+INTRO = re.compile(r"risks and uncertainties described|following risk factors|should carefully consider|not the only (risks|ones)|"
+                   r"in addition to the other information|before (deciding|making) (to invest|an investment)", re.I)
+DATED = re.compile(r"^in (january|february|march|april|may|june|july|august|september|october|november|december|\d{4})\b|"
+                   r"^in the event\b", re.I)
+NOT_REQUIRED = re.compile(r"smaller reporting compan|not required to (provide|include)", re.I)
+RISK_WORDS_STOP = {"the", "a", "an", "of", "and", "or", "to", "in", "our", "we", "may", "could", "be", "for", "on", "with", "by",
+                   "its", "is", "are", "that", "which", "as", "from", "have", "has", "us", "can", "if", "not", "will", "would",
+                   # words almost every risk heading uses: they say nothing about which risk it is
+                   "adverse", "adversely", "effect", "effects", "affect", "affects", "business", "operations", "results",
+                   "financial", "condition", "harm", "harmed", "materially", "material", "impact", "risk", "risks",
+                   "negatively", "significant", "significantly", "company", "companys", "operating", "future"}
+
+
+class _Styled(HTMLParser):
+    """Text blocks of an HTML page, each with the part at its start that is in bold or italics."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.stack, self.blocks, self.cur = [], [], []
+
+    def _flush(self):
+        if self.cur and "".join(t for t, _ in self.cur).strip():
+            self.blocks.append(self.cur)
+        self.cur = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in _BLOCK:
+            self._flush()
+        if tag == "br":  # a line break inside a heading keeps the heading together
+            self.cur.append((" ", bool(self.cur and self.cur[-1][1])))
+        if tag in _VOID:
+            return
+        st = (dict(attrs).get("style") or "").lower().replace(" ", "")
+        if tag in ("b", "strong", "i", "em") or re.search(r"font-weight:(bold|bolder|[6-9]00)|font-style:italic", st):
+            on = True
+        elif re.search(r"font-weight:(normal|lighter|[1-4]00)", st) and "italic" not in st:
+            on = False   # explicitly normal text inside a bold block
+        else:
+            on = None    # no change
+        self.stack.append((tag, on))
+
+    def handle_endtag(self, tag):
+        if tag in _BLOCK:
+            self._flush()
+        for k in range(len(self.stack) - 1, -1, -1):
+            if self.stack[k][0] == tag:
+                del self.stack[k:]
+                break
+
+    def handle_data(self, d):
+        on = next((o for _, o in reversed(self.stack) if o is not None), False)   # the innermost setting wins
+        self.cur.append((d.replace("\xa0", " ").translate(CP1252), on))
+
+
+
+def _styled_blocks(html: str) -> list[tuple[str, str]]:
+    p = _Styled()
+    p.feed(html)
+    p._flush()
+    out = []
+    for b in p.blocks:
+        text = re.sub(r"\s+", " ", "".join(t for t, _ in b)).strip()
+        pre = ""
+        for t, on in b:
+            if on or not t.strip():
+                pre += t
+            else:
+                break
+        out.append((text, re.sub(r"\s+", " ", pre).strip()))
+    return out
+
+
+def risk_section(html: str) -> tuple[list[str], str]:
+    """(headings, plain text of the whole Item 1A) — the last 'Item 1A. Risk Factors' heading, so not the contents page."""
+    bl = _styled_blocks(html)
+    starts = [k for k, (t, _) in enumerate(bl) if RISK_START.match(t) and len(t) < 160]
+    if not starts:
+        return [], ""
+    body = []
+    for t, pre in bl[starts[-1] + 1:]:
+        if RISK_STOP.match(t) and len(t) < 160:
+            break
+        if re.fullmatch(r"\d{1,3}|table of contents", t, re.I):
+            continue  # page numbers and running headers between pages
+        body.append((t, pre))
+    heads, seen = [], set()
+    for t, pre in body:
+        if t.lstrip()[:1] in "•◦·▪●■":
+            continue  # a bulleted summary or list, not a heading
+        h = re.sub(r"^[•◦·▪●■\-–—\s]+", "", pre).strip()
+        run_in = len(t) > len(pre) + 20
+        h = h.rstrip(":").strip()
+        if not (30 <= len(h) <= 1000 and h[0].isupper()) or INTRO.search(h) or DATED.match(h):
+            continue
+        if not h.endswith(".") and not run_in:
+            continue  # a group title on its own line ("Risks Related to Our Business"), not a risk
+        k = _rk(h)
+        if k not in seen:
+            seen.add(k)
+            heads.append(h)
+    return heads, " ".join(t for t, _ in body)
+
+
+def _rk(s: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", " ", s.lower())).strip()
+
+
+def _words(s: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", s.lower())) - RISK_WORDS_STOP
+
+
+def same_risk(a: str, b: str) -> bool:
+    """The same risk when most words match: overlap of all words, or the shorter heading mostly inside the longer one
+    (a heading that only gained a few words is not a change)."""
+    A, B = _words(a), _words(b)
+    if not A or not B:
+        return False
+    common = len(A & B)
+    shorter = min(len(A), len(B))
+    return (common / len(A | B) >= 0.6 or (common >= min(3, shorter) and common / shorter >= 0.7)
+            or common >= 12)   # a long heading rewritten in other words still shares many specific words
+
+
+def risk_changes(cur: list[str], old: list[str], cur_text: str = "", old_text: str = "") -> dict:
+    """Headings found in one year only. A heading whose words still appear in the other year's Item 1A text (e.g. it
+    was not printed as a heading there) is not counted as a change."""
+    ot, ct = _rk(old_text), _rk(cur_text)
+    added = [h for h in cur if not any(same_risk(h, o) for o in old) and _rk(h) not in ot]
+    removed = [o for o in old if not any(same_risk(o, h) for h in cur) and _rk(o) not in ct]
+    return {"added": added, "removed": removed}
+
+
 def norm(s: str) -> str:
     return re.sub(r"\s+", " ", s.lower()).strip()
 
@@ -444,8 +586,9 @@ def collect(cik: int, subs: dict, fin: dict, today: date, fetch, shares_out: flo
     for k in ks:
         if html := get_doc(cik, k, fetch):
             paras = html_to_paragraphs(html)
+            rh, rt = risk_section(html)
             years.append({"source": src(k, cik), "period": k["period"], "headcount": headcount(paras),
-                          "properties": properties(paras)})
+                          "properties": properties(paras), "risks": rh, "riskText": rt})
     if years:
         cur = years[0]
         out["headcount"] = [{"source": y["source"], "period": y["period"], **y["headcount"]} for y in years if y["headcount"]]
@@ -457,6 +600,22 @@ def collect(cik: int, subs: dict, fin: dict, today: date, fetch, shares_out: flo
             props["added"] = [s for s in cur["properties"] if norm(s) not in old][:6]
             props["removed"] = [s for s in years[1]["properties"] if norm(s) not in new][:6]
         out["properties"] = props
+        # risk factors: only when both years' headings could be read (enough of them to be reliable)
+        if len(years) > 1 and len(cur["risks"]) >= 10 and len(years[1]["risks"]) >= 10:
+            ch = risk_changes(cur["risks"], years[1]["risks"], cur["riskText"], years[1]["riskText"])
+            out["risks"] = {"source": cur["source"], "period": cur["period"], "count": len(cur["risks"]),
+                            "previous": {"source": years[1]["source"], "period": years[1]["period"], "count": len(years[1]["risks"])},
+                            "addedCount": len(ch["added"]), "removedCount": len(ch["removed"]),
+                            "added": ch["added"][:30], "removed": ch["removed"][:30]}
+        else:
+            reason = ("only one annual report (10-K) is available so far" if len(ks) < 2
+                      else "the earlier annual report (10-K) could not be downloaded this time" if len(years) < 2
+                      else "the company says it is not required to list risk factors (smaller companies may leave them out)"
+                      if NOT_REQUIRED.search(cur["riskText"][:3000]) and len(cur["risks"]) < 10
+                      else "the risk headings could not be read reliably from the "
+                      + ("latest 10-K" if len(cur["risks"]) < 10 else "10-K before it"))
+            out["risks"] = {"source": cur["source"], "period": cur["period"], "unavailable": True, "reason": reason,
+                            "downloadFailed": len(ks) >= 2 and len(years) < 2}
     return out
 
 

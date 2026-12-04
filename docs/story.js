@@ -97,6 +97,16 @@ function quoteHTML(q) {
     <p class="small muted">In the company's own words${src}.</p></div>`;
 }
 
+/* Risk factor headings found in one year's 10-K only (automatic comparison). */
+function riskHTML(c) {
+  const list = (xs) => `<ul class="chg-list">${xs.map((x) => `<li>“${esc(x)}”</li>`).join("")}</ul>`;
+  const more = (shown, total) => (total > shown ? `<p class="small muted">${total - shown} more are not listed here.</p>` : "");
+  return `<p class="small muted">Matched automatically: headings with mostly the same words count as the same risk, so small rewording is not shown.
+      A new heading does not say how likely or large a risk is.</p>
+    ${c.added.length ? `<h3 class="sub-q">Found in the latest 10-K only (<a href="${esc(c.src.url)}" target="_blank" rel="noopener">${esc(c.src.form)} filed ${esc(c.src.filed)}</a>)</h3>${list(c.added)}${more(c.added.length, c.addedCount)}` : "<p>The automatic comparison found no heading in the latest 10-K that was not in the one before.</p>"}
+    ${c.removed.length ? `<h3 class="sub-q">Found in the one before only (<a href="${esc(c.prevSrc.url)}" target="_blank" rel="noopener">${esc(c.prevSrc.form)} filed ${esc(c.prevSrc.filed)}</a>)</h3>${list(c.removed)}${more(c.removed.length, c.removedCount)}` : "<p>The automatic comparison found no heading from the one before that is missing now.</p>"}`;
+}
+
 /* Sentences added to / removed from a section of the annual report compared with the year before. */
 function changesHTML(c) {
   const list = (xs) => `<ul class="chg-list">${xs.map((x) => `<li>“${esc(x)}”</li>`).join("")}</ul>`;
@@ -645,7 +655,7 @@ const ACCENTS = {
   about: ["--muted-acc", "🏢"], industry: ["--s4", "🏭"], compare: ["--s7", "⚖️"], "all-numbers": ["--muted-acc", "🔢"],
   growing: ["--s1", "📈"], sells: ["--s5", "🛒"], profitable: ["--s7", "💰"], explain: ["--s7", "🔍"],
   cash: ["--s1", "💵"], lending: ["--s1", "🏦"], owes: ["--s4", "⚖"], shares: ["--s5", "🧩"],
-  people: ["--s4", "👥"], where: ["--s7", "📍"], recent: ["--muted-acc", "🗞"],
+  people: ["--s4", "👥"], where: ["--s7", "📍"], risks: ["--s5", "📋"], recent: ["--muted-acc", "🗞"],
   guidance: ["--s7", "🧭"], insiders: ["--s5", "👤"], holders: ["--s4", "🏛"], valuation: ["--s1", "💲"],
 };
 /* Second line in a two-line chart: validated pairs only (blue+pink, amber+blue, …). */
@@ -746,6 +756,7 @@ function closerHTML(st, co) {
         (and by more than 10% of shareholders' equity)</li>
       <li>Diluted share count (weighted average) up or down by 5% or more vs the same quarter a year earlier</li>
       <li>8-K reports with Item 2.05 (exit or restructuring costs), 4.01 (change of auditor) or 4.02 (earlier statements no longer reliable) in the last 12 months</li>
+      <li>An automatic comparison cannot match 3 or more risk headings in the latest 10-K to one in the year before</li>
       <li>Insiders: any open-market purchases, or ${10} or more open-market sales, in the last 12 months</li>
       <li>A valuation ratio (public float, latest 10-K cover) lower or higher than in each of its last 5 years (at least 4 with a figure)</li>
       <li>Banks and lenders: the free cash flow, cash and net debt rules are not used</li>
@@ -756,7 +767,7 @@ function closerHTML(st, co) {
    marks the section you are in. */
 const NAV_NAMES = { "earn-root": "Next earnings (private)", closer: "Worth a closer look", glance: "At a glance", about: "What it does", growing: "Growing?", sells: "What it sells", profitable: "Profitable?",
   explain: "Why it changed", guidance: "Outlook", cash: "Cash", lending: "Lending", owes: "Owes vs has", shares: "Share count",
-  valuation: "Valuation", insiders: "Insiders", holders: "Big holders", people: "Employees", where: "Locations",
+  valuation: "Valuation", insiders: "Insiders", holders: "Big holders", people: "Employees", where: "Locations", risks: "Risks",
   recent: "Recent filings", industry: "Vs industry", compare: "Compare", "all-numbers": "All numbers" };
 function sectionNav(st) {
   const hasKey = !!localStorage.getItem(LIVE_KEY);
@@ -1120,6 +1131,8 @@ async function initStory() {
       if (sec.id === "valuation") body += `<p><button class="btn btn-info" data-val-help>ⓘ How to read these numbers</button></p>
         <div id="val-ratios">${ratiosHTML(sec, co, null)}</div>${checksHTML(sec, co, st)}<div id="live-root"></div>` + floatHTML(sec, co) + `<div id="earn-root"></div>`;
       if (sec.changes) body += changesHTML(sec.changes);
+      if (sec.riskChanges) body += riskHTML(sec.riskChanges);
+      if (sec.riskSrc) body += `<p class="small"><a href="${esc(sec.riskSrc.url)}" target="_blank" rel="noopener">Open the latest 10-K</a></p>`;
       if (!sents.length && !sec.quotes?.length && sec.id !== "valuation") body += `<p class="nr">Not reported in the filing data.</p>`;
       if (sec.footnote) body += `<p class="small muted">${esc(sec.footnote)}</p>`;
       if (sec.chart) body += `<h3 class="chart-title">${esc(sec.chart.title)}</h3><div class="legend" id="lg-${i}"></div><div id="ch-${i}"></div>`;

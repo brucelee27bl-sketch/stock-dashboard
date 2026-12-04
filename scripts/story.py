@@ -739,6 +739,31 @@ def where(why):
     return out
 
 
+def risks(why):
+    """What changed in the risk factors (10-K Item 1A headings, this year vs the year before), quoted."""
+    r = (why or {}).get("risks")
+    if not r:
+        return None
+    out = {"id": "risks", "question": "What changed in the risks?", "terms": ["risk_factors", "form_10k", "calculated"], "sentences": [],
+           "intro": "Every annual report (10-K) lists the risks the company itself sees, in Item 1A (Risk Factors), each starting with a "
+                    "heading. This site compares the headings with the year before automatically; headings found in one year only are "
+                    "quoted below, word for word. The matching can miss or mismatch some — the full lists are in the two 10-Ks."}
+    if r.get("unavailable"):
+        out["sentences"] = [[f"No comparison is shown: {r.get('reason') or 'its risk headings could not be read reliably from the 10-K'}."]]
+        out["riskSrc"] = r["source"]
+        return out
+    calc = lambda n, accn: {"n": n, "k": "shares", "p": accn, "c": "Calculated: headings this site found in the 10-K's Item 1A"}
+    out["sentences"] = [[f"The site found ", calc(r["count"], r["source"].get("accn")), f" risk headings in the latest 10-K ({r['period']}) and ",
+                         calc(r["previous"]["count"], r["previous"]["source"].get("accn")), f" in the one before ({r['previous']['period']}). "
+                         "Found in the latest only: ", {"n": r["addedCount"], "k": "shares", "p": r["source"].get("accn"),
+                                                        "c": "Calculated: headings this site could not match to one in the year before"},
+                         "; found in the one before only: ", {"n": r["removedCount"], "k": "shares", "p": r["previous"]["source"].get("accn"),
+                                                               "c": "Calculated: headings this site could not match to one in the latest 10-K"}, "."]]
+    out["riskChanges"] = {"added": r["added"], "removed": r["removed"], "addedCount": r["addedCount"], "removedCount": r["removedCount"],
+                          "src": r["source"], "prevSrc": r["previous"]["source"]}
+    return out
+
+
 def build_story(fin: dict, kind: str, filings: list[dict], today: date, quotes: dict | None = None,
                 why: dict | None = None, ins: dict | None = None, val: dict | None = None,
                 results: list[dict] | None = None) -> dict:
@@ -753,7 +778,7 @@ def build_story(fin: dict, kind: str, filings: list[dict], today: date, quotes: 
             money_sec["whereCash"] = {"sentences": wc, "chart": chart}
     sections = [growing(fin), sells(fin, why), profitable(fin, kind, why), explain(why), guidance_section(ins),
                 money_sec, owes(fin, kind, why), shares(fin, why), val, insiders_section(ins), holders_section(ins),
-                people(fin, why, today), where(why), recent(filings, today, quotes)]
+                people(fin, why, today), where(why), risks(why), recent(filings, today, quotes)]
     sections = [x for x in sections if x]
     for sec in sections:
         try:
@@ -943,6 +968,12 @@ def glance_line(sec: dict, fin: dict, ins: dict | None) -> list | None:
             return [f"Offices and facilities from its latest 10-K: {len(ch['added'])} added and {len(ch['removed'])} "
                     "removed compared with the year before"]
         return ["Offices and facilities, quoted from its latest 10-K"]
+    if sid == "risks":
+        ch = sec.get("riskChanges")
+        if not ch:
+            return ["No comparison of risk headings for this company (see the section)"]
+        return [f"Automatic comparison of the latest 10-K's risk headings with the year before: {ch['addedCount']} found only in the "
+                f"latest, {ch['removedCount']} only in the one before"]
     if sid == "recent":
         n = len(sec["items"])
         if not n:

@@ -40,7 +40,8 @@ def _run(qs, test):
     return n
 
 
-def closer_look(fin: dict, kind: str, ins: dict | None, val: dict | None, subs: dict, today: date) -> list[dict]:
+def closer_look(fin: dict, kind: str, ins: dict | None, val: dict | None, subs: dict, today: date,
+                why: dict | None = None) -> list[dict]:
     """[{"section", "parts"}] in a fixed order. Empty when none of the rules applies."""
     out = []
     qs = fin.get("quarterly", [])
@@ -106,6 +107,13 @@ def closer_look(fin: dict, kind: str, ins: dict | None, val: dict | None, subs: 
     for d, c, a in sorted(flagged_8k(subs, today), reverse=True):
         out.append({"id": f"8k-{a}-{c}", "section": "recent", "parts": [f"8-K report filed {d}: Item {c} ({FLAG_ITEMS[c]}) — ",
                     {"n": 0, "k": "link", "p": a, "c": False, "text": "open the filing"}, "."]})
+    # 7b. the latest 10-K added several new risk headings (Item 1A)
+    r = (why or {}).get("risks") or {}
+    if (r.get("addedCount") or 0) >= 3:
+        out.append({"id": f"risks-{r['source'].get('accn', r['period'])}", "section": "risks", "parts": [
+            f"An automatic comparison could not match {r['addedCount']} risk headings in the latest 10-K ({r['period']}) to a heading "
+            f"in the year before (and {r['removedCount']} from the year before to one now) — ",
+            {"n": 0, "k": "link", "p": r["source"].get("accn"), "c": False, "text": "open the 10-K"}, "."]})
     # 8. insiders: any open-market purchases, or many open-market sales, in 12 months
     tot = ((ins or {}).get("totals") or {}).get("12") or {}
     b, sl = tot.get("buys") or {}, tot.get("sales") or {}
