@@ -370,3 +370,14 @@ ul.checks { padding-left: 18px; } ul.checks li { margin: 6px 0; }
 .earn-box { margin-top: 12px; }
 .closer h2 { margin-top: 0; }
 #closer { scroll-margin-top: 12px; }
+.rbar-lo, .rbar-hi { min-width: 3.2em; font-variant-numeric: tabular-nums; }
+.rbar-hi { text-align: left; } .rbar-lo { text-align: right; }
+.rbar { margin-top: 16px; }
+.rbar-tick b { position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); margin-bottom: 1px; font-size: 10px; font-weight: 600; color: var(--text-2); white-space: nowrap; }
+.rkey { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--text-2); margin: 6px 0 4px; }
+.rkey i { display: inline-block; vertical-align: middle; margin-right: 5px; }
+.rkey .k-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--s1); }
+.rkey .k-tick { width: 2px; height: 14px; background: var(--text-2); }
+.rkey .k-range { width: 22px; height: 10px; border-radius: 5px; background: var(--s7); opacity: .45; }
+#earn-root { scroll-margin-top: 12px; }
+@media (max-width: 1000px) { #earn-root { scroll-margin-top: 64px; } }

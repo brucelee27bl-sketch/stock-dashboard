@@ -241,12 +241,13 @@ function ratiosHTML(sec, co, sectors) {
     pb: `The shares held by the public were valued at about ${perDollar(v)} for each $1 of shareholders' equity on the balance sheet.`,
   }[key]);
   // a bar from low to high with the company's dot (and, for peers, the median as a tick)
-  const bar = (lo, hi, dot, tick, label) => {
+  // a bar from the lowest to the highest value shown (numbers at both ends), the shaded range, a labelled tick and the dot
+  const bar = (lo, hi, dot, tick, label, kind, tickWord) => {
     const a = Math.min(lo, dot, tick ?? dot), b = Math.max(hi, dot, tick ?? dot), span = b - a || 1;
     const pos = (x) => `${(((x - a) / span) * 92 + 4).toFixed(1)}%`;
-    return `<div class="rbar" role="img" aria-label="${esc(label)}"><span class="rbar-lo">low</span><span class="rbar-track">
-      <i class="rbar-range" style="left:${pos(lo)};width:calc(${pos(hi)} - ${pos(lo)})"></i>${tick != null ? `<i class="rbar-tick" style="left:${pos(tick)}"></i>` : ""}
-      <i class="rbar-dot" style="left:${pos(dot)}"></i></span><span class="rbar-hi">high</span></div>`;
+    return `<div class="rbar" role="img" aria-label="${esc(label)}"><span class="rbar-lo">${esc(show(a, kind))}</span><span class="rbar-track">
+      <i class="rbar-range" style="left:${pos(lo)};width:calc(${pos(hi)} - ${pos(lo)})"></i>${tick != null ? `<i class="rbar-tick" style="left:${pos(tick)}"><b>${esc(tickWord)}</b></i>` : ""}
+      <i class="rbar-dot" style="left:${pos(dot)}"></i></span><span class="rbar-hi">${esc(show(b, kind))}</span></div>`;
   };
   const cards = defs.map(([key, , kind, formula]) => {
     const r = R[key] || {}, last = r.latest || {}, [title, term] = NAMES[key];
@@ -262,14 +263,14 @@ function ratiosHTML(sec, co, sectors) {
     const o5 = r.own5, o10 = r.own10, ps = peerStat(key), mv = mine?.[key];
     const own = o5 || o10;
     const ownLine = own ? `<div class="rrow"><div class="rrow-h">Its own earlier years, ${esc(own.from)}–${esc(own.to)}${own.n < own.of ? ` <span class="muted small">(${own.n} of ${own.of} years have this ratio; the others had a loss or no figure)</span>` : ""}</div>
-        ${bar(own.min, own.max, last.v, own.avg, `${show(last.v, kind)} compared with its range of ${show(own.min, kind)} to ${show(own.max, kind)}, usual level ${show(own.avg, kind)}`)}
+        ${bar(own.min, own.max, last.v, own.avg, `${show(last.v, kind)} compared with its range of ${show(own.min, kind)} to ${show(own.max, kind)}, usual level ${show(own.avg, kind)}`, kind, "usual")}
         <p><b>${esc(ownWord(own))}</b> <span class="muted">— usual (middle) level ${esc(show(own.avg, kind))}, range ${esc(show(own.min, kind))} to ${esc(show(own.max, kind))}</span>${calcBadge(`Calculated: the middle value (median) of this ratio in the ${own.n} years before the latest with a figure (${own.from}–${own.to}), each on the same public-float basis. "About usual" = within ±${Math.round(band * 100)}% of it.`)}</p>
         ${o5 && o10 && o10.n > o5.n ? `<p class="small muted">Over ${esc(o10.from)}–${esc(o10.to)} (${o10.n} years with a figure): ${esc(ownWord(o10).toLowerCase())}, usual level ${esc(show(o10.avg, kind))}.</p>` : ""}</div>`
       : `<div class="rrow"><div class="rrow-h">Its own past</div><p class="muted">Fewer than 3 earlier years with this figure.</p></div>`;
     const peerLine = !sectors ? `<div class="rrow"><div class="rrow-h">Similar companies</div><p class="muted">Loading…</p></div>`
       : !ps || mv == null ? `<div class="rrow"><div class="rrow-h">Similar companies</div><p class="muted">${!ps ? "Not enough similar companies with this figure." : `Not available for ${esc(co.ticker)} on the comparison basis.`}</p></div>`
       : `<div class="rrow"><div class="rrow-h">Similar companies <span class="muted small">(${ps.n} in ${esc(ps.level.label)})</span></div>
-        ${bar(ps.p25, ps.p75, mv, ps.median, `${co.ticker} ${show(mv, kind)}; middle half of similar companies ${show(ps.p25, kind)} to ${show(ps.p75, kind)}; median ${show(ps.median, kind)}`)}
+        ${bar(ps.p25, ps.p75, mv, ps.median, `${co.ticker} ${show(mv, kind)}; middle half of similar companies ${show(ps.p25, kind)} to ${show(ps.p75, kind)}; median ${show(ps.median, kind)}`, kind, "median")}
         <p><b>${esc(pword[cmp(mv, ps.median)] || "No comparison (the median is zero or below)")}</b> <span class="muted">— on a calendar-${sectors.valuationYear} basis, the same for every company: ${esc(co.ticker)} ${esc(show(mv, kind))}, median ${esc(show(ps.median, kind))}; the shaded part is the middle half of them</span>${calcBadge(`Calculated: each company's public float (10-K cover, during ${sectors.valuationYear}) with its calendar-year ${sectors.valuationYear} figures — the same basis for ${co.ticker} and the ${ps.n} companies in ${ps.level.label} (SEC codes ${ps.level.range}). "About the same" = within ±${Math.round(band * 100)}% of the median.`)}</p></div>`;
     return `<div class="rcard"><h4>${termHTML(term, title)} <span class="muted small">(${esc(defs.find((d) => d[0] === key)[1])})</span></h4>
       <p class="rval"><a class="v" href="${secIndex(co.cik, last.p)}" target="_blank" rel="noopener">${esc(show(last.v, kind))}</a>${calcBadge(`Calculated: ${formula}. Public float on ${last.date} (10-K cover).`)}
@@ -278,9 +279,10 @@ function ratiosHTML(sec, co, sectors) {
   }).join("");
   return `<h3 class="sub-q">Valuation ratios — compared with its own past and with similar companies</h3>
     <p class="small muted">"Lower" or "higher than usual" only compares numbers; it does not mean good or bad — a ratio is often low or high for a reason
-      (for example the market expects profits to fall or to grow). The dot is the company; the shaded part is its own range, or the middle half of similar companies.
-      All use the public float from the 10-K cover (once a year), which leaves out shares held by insiders and other affiliates — so a company
-      with large insider holdings shows lower ratios than one without. The grey tick is the usual level (its own) or the median (similar companies).${sec.bank ? " For banks and lenders only P/E and P/B are shown." : ""}</p>
+      (for example the market expects profits to fall or to grow). All use the public float from the 10-K cover (once a year), which leaves out shares
+      held by insiders and other affiliates — so a company with large insider holdings shows lower ratios than one without.${sec.bank ? " For banks and lenders only P/E and P/B are shown." : ""}</p>
+    <div class="rkey" aria-hidden="true"><span><i class="k-dot"></i> this company (latest)</span><span><i class="k-tick"></i> usual level of its own earlier years, or median of similar companies</span>
+      <span><i class="k-range"></i> its own range, or the middle half of similar companies</span><span>numbers at the ends: the lowest and highest values on the bar</span></div>
     <div class="rcards">${cards}</div>`;
 }
 
@@ -673,6 +675,7 @@ function glanceHTML(st, co) {
     ? `<span class="muted">The company's own description, quoted from its 10-K</span>` : `<span class="nr">Not available</span>`)];
   rows.push(...st.sections.map((s) => row(s.id, s.question,
     s.glance ? partsHTML(s.glance, co.cik, false) : `<span class="muted">See the section</span>`)));
+  if (localStorage.getItem(LIVE_KEY)) rows.push(row("earn-root", "When are the next results?", `<span class="muted">Private view with your Finnhub key: next earnings date and estimates (third-party)</span>`));
   rows.push(row("industry", "How does it compare with its industry?", `<span class="muted">Key ratios next to the industry median</span>`));
   rows.push(row("compare", "Compare with another company", `<span class="muted">Pick a company to compare over the same years</span>`));
   rows.push(row("all-numbers", "Show all the numbers", `<span class="muted">Full tables, long-term charts and every recent filing</span>`));
@@ -742,12 +745,14 @@ function closerHTML(st, co) {
 
 /* Section menu: a side menu on wide screens, a scrolling row of buttons on narrow ones; it stays on screen and
    marks the section you are in. */
-const NAV_NAMES = { closer: "Worth a closer look", glance: "At a glance", about: "What it does", growing: "Growing?", sells: "What it sells", profitable: "Profitable?",
+const NAV_NAMES = { "earn-root": "Next earnings (private)", closer: "Worth a closer look", glance: "At a glance", about: "What it does", growing: "Growing?", sells: "What it sells", profitable: "Profitable?",
   explain: "Why it changed", guidance: "Outlook", cash: "Cash", lending: "Lending", owes: "Owes vs has", shares: "Share count",
   valuation: "Valuation", insiders: "Insiders", holders: "Big holders", people: "Employees", where: "Locations",
   recent: "Recent filings", industry: "Vs industry", compare: "Compare", "all-numbers": "All numbers" };
 function sectionNav(st) {
-  const ids = ["closer", "glance", "about", ...st.sections.map((s) => s.id), "industry", "compare", "all-numbers"].filter((id) => document.getElementById(id));
+  const hasKey = !!localStorage.getItem(LIVE_KEY);
+  const ids = ["closer", "glance", "about", ...st.sections.map((s) => s.id).flatMap((id) => (id === "valuation" && hasKey ? [id, "earn-root"] : [id])),
+    "industry", "compare", "all-numbers"].filter((id) => document.getElementById(id));
   const nav = document.createElement("nav");
   nav.className = "sec-nav";
   nav.setAttribute("aria-label", "Sections of this page");
