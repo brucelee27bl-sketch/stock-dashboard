@@ -333,7 +333,7 @@ function initLive(sec, co, root) {
   const symbol = co.ticker.replace(/-/g, ".");  // SEC writes BRK-B, Finnhub BRK.B
   const askKey = () => {
     const k = prompt("Paste your free Finnhub API key.\n\nIt is saved only in this browser on this device (not on the website, not on GitHub). Remove it any time with the 'Remove key' button.");
-    if (k && k.trim()) { localStorage.setItem(LIVE_KEY, k.trim()); draw(); }
+    if (k && k.trim()) { localStorage.setItem(LIVE_KEY, k.trim()); draw(); window.dispatchEvent(new Event("finnhub-key")); }
   };
   // while the market is closed, check every 5 minutes (without calling Finnhub) whether it has opened
   const waitForOpen = () => { timer = setTimeout(() => (marketOpen() ? draw() : waitForOpen()), 5 * 60000); };
@@ -363,7 +363,7 @@ function initLive(sec, co, root) {
       if (me !== run) return;
       root.innerHTML = `<div class="live-box"><b>Today's price — private view</b><p class="nr">${esc(e.message)}.</p>
         <button class="btn" id="live-rm">Remove key</button> <button class="btn" id="live-add">Change key</button></div>`;
-      $("#live-rm", root).onclick = () => { localStorage.removeItem(LIVE_KEY); draw(); };
+      $("#live-rm", root).onclick = () => { localStorage.removeItem(LIVE_KEY); draw(); window.dispatchEvent(new Event("finnhub-key")); };
       $("#live-add", root).onclick = askKey;
       if (!badKey) timer = setTimeout(draw, 60000);  // a rejected key is not retried
       return;
@@ -415,9 +415,71 @@ function initLive(sec, co, root) {
       </tbody></table></div>
       <p class="small muted">Facts only — these numbers do not say whether the share is cheap or expensive. Today's ratios use the full market value, so they are not compared with the yearly ratios above (which use the public float).
         <button class="btn" id="live-rm">Remove key from this browser</button></p></div>`;
-    $("#live-rm", root).onclick = () => { localStorage.removeItem(LIVE_KEY); draw(); };
+    $("#live-rm", root).onclick = () => { localStorage.removeItem(LIVE_KEY); draw(); window.dispatchEvent(new Event("finnhub-key")); };
     if (open) timer = setTimeout(draw, 60000); else waitForOpen();
   };
+  draw();
+}
+
+/* ---- Private view: next earnings date and estimates (Finnhub, the user's own key, this browser only).
+   Third-party data, in its own block apart from the filing facts and labelled as such. Finnhub's terms allow personal
+   use only, so nothing here is published or saved on the site. Buy/sell opinions and price targets are not shown. */
+const EARN_WHEN = { bmo: "before the market opens", amc: "after the market closes", dmh: "during market hours" };
+const nyToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+function earningsHTML(list, today, ticker, symbol) {
+  const okDate = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(`${s}T12:00:00Z`)) && new Date(`${s}T12:00:00Z`).toISOString().slice(0, 10) === s;
+  const rows = (Array.isArray(list) ? list : []).filter((r) => r && typeof r === "object" && okDate(r.date) && (!r.symbol || !symbol || r.symbol === symbol))
+    .sort((a, b) => (a.date < b.date ? -1 : 1));
+  const num = (v) => typeof v === "number" && isFinite(v);
+  const hasActual = (r) => num(r.epsActual) || num(r.revenueActual);
+  const next = rows.find((r) => r.date > today || (r.date === today && !hasActual(r)));
+  const recent = rows.filter((r) => r.date <= today && hasActual(r)).pop();
+  const day = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
+  const eps = (v) => (num(v) ? esc(fmt(v, "eps")) : "Not available");
+  const money = (v) => (num(v) ? esc(fmt(v, "money")) : "Not available");
+  const when = (r) => (Object.hasOwn(EARN_WHEN, r.hour) ? `, ${EARN_WHEN[r.hour]}` : "");
+  const label = (r) => (num(r.quarter) && num(r.year) ? ` (Finnhub's label: fiscal Q${r.quarter} ${r.year} — the company's own fiscal year, which may not match the calendar year)` : "");
+  let body = next
+    ? `<p><b>Next results expected: ${esc(day(next.date))}</b>${esc(when(next))}${esc(label(next))}.</p>
+       <div class="table-wrap stack"><table><tbody>
+         <tr><td data-l="Estimate of">Earnings per share (adjusted, non-GAAP)</td><td data-l="Estimate"><b>${eps(next.epsEstimate)}</b></td></tr>
+         <tr><td data-l="Estimate of">Revenue (as Finnhub reports it)</td><td data-l="Estimate"><b>${money(next.revenueEstimate)}</b></td></tr>
+       </tbody></table></div>`
+    : `<p class="nr">No upcoming results date for ${esc(ticker)} in Finnhub's calendar for the next 4 months.</p>`;
+  if (recent) body += `<p class="small">Latest results, ${esc(day(recent.date))}, as Finnhub reports them: earnings per share (adjusted) ${eps(recent.epsActual)}
+      vs the estimate of ${eps(recent.epsEstimate)}; revenue ${money(recent.revenueActual)} vs ${money(recent.revenueEstimate)}.
+      The company's own figures are in its filings, in the sections above.</p>`;
+  return `<div class="live-box earn-box"><h3 class="sub-q">Next earnings date and estimates — private view</h3>
+    <p class="small third-party">Third-party data — not from the company or the SEC. Shown only in this browser (Finnhub, your own key).</p>
+    ${body}
+    <p class="small muted">Estimates are forecasts — by analysts, and for revenue also Finnhub's own — not facts, and they change. "Adjusted" (non-GAAP)
+      earnings leave out some costs (for example one-off items, stock-based pay or the write-down of acquired assets), so they can differ from the
+      earnings per share in the company's 10-Q or 10-K. Dates are the expected announcement day and can move.</p></div>`;
+}
+function initEarnings(co, root) {
+  const symbol = co.ticker.replace(/-/g, ".");
+  let run = 0;
+  const draw = async () => {
+    const me = ++run;  // a newer call (e.g. the key was removed meanwhile) replaces this one
+    const key = localStorage.getItem(LIVE_KEY);
+    if (!key) { root.innerHTML = ""; return; }
+    const today = nyToday(), base = Date.parse(`${today}T12:00:00Z`), iso = (t) => new Date(t).toISOString().slice(0, 10);
+    let html;
+    try {
+      const r = await fetch(`https://finnhub.io/api/v1/calendar/earnings?symbol=${encodeURIComponent(symbol)}&from=${iso(base - 100 * 864e5)}&to=${iso(base + 120 * 864e5)}&token=${encodeURIComponent(key)}`, { cache: "no-store" });
+      if (r.status === 401 || r.status === 403) throw new Error("Not available with your Finnhub key or plan");
+      if (r.status === 429) throw new Error("Finnhub's free limit was reached — reload the page in a minute");
+      if (!r.ok) throw new Error(`Finnhub answered ${r.status}`);
+      const j = await r.json().catch(() => null);
+      html = earningsHTML(j && j.earningsCalendar, today, co.ticker, symbol);
+    } catch (e) {
+      const msg = /^(Not available|Finnhub)/.test(e.message) ? e.message : "Finnhub could not be reached — check the connection and reload the page";
+      html = `<div class="live-box earn-box"><h3 class="sub-q">Next earnings date — private view</h3><p class="nr">${esc(msg)}.</p></div>`;
+    }
+    if (me === run && localStorage.getItem(LIVE_KEY) === key) root.innerHTML = html;
+  };
+  window.addEventListener("finnhub-key", draw);
+  window.addEventListener("storage", (e) => { if (e.key === LIVE_KEY) draw(); });  // key changed in another tab
   draw();
 }
 
@@ -1014,7 +1076,7 @@ async function initStory() {
       if (sec.trades) body += tradesHTML(sec, co);
       if (sec.holders || sec.olderHolderFilings) body += holdersHTML(sec, co);
       if (sec.id === "valuation") body += `<p><button class="btn btn-info" data-val-help>ⓘ How to read these numbers</button></p>
-        <div id="val-ratios">${ratiosHTML(sec, co, null)}</div>${checksHTML(sec, co, st)}<div id="live-root"></div>` + floatHTML(sec, co);
+        <div id="val-ratios">${ratiosHTML(sec, co, null)}</div>${checksHTML(sec, co, st)}<div id="live-root"></div>` + floatHTML(sec, co) + `<div id="earn-root"></div>`;
       if (sec.changes) body += changesHTML(sec.changes);
       if (!sents.length && !sec.quotes?.length && sec.id !== "valuation") body += `<p class="nr">Not reported in the filing data.</p>`;
       if (sec.footnote) body += `<p class="small muted">${esc(sec.footnote)}</p>`;
@@ -1059,6 +1121,7 @@ async function initStory() {
 
   const vsec = st.sections.find((s) => s.id === "valuation");
   if (vsec && $("#live-root")) initLive(vsec, co, $("#live-root"));
+  if ($("#earn-root")) initEarnings(co, $("#earn-root"));
   autoRefresh(`data/${co.ticker}.json`, co.updated);
 
   const sectors = await load("data/sectors.json").catch(() => null);
