@@ -1212,6 +1212,94 @@ function sectorCell(st, kind, what, periodLabel, sizeWords) {
     <span class="chg">middle half ${esc(fmt(st.p25, "pct"))} to ${esc(fmt(st.p75, "pct"))}</span>`;
 }
 
+/* ---- Private view on the Sectors page: today's move of the closest S&P sector fund (Finnhub, the user's own key).
+   The site's sectors are its own grouping, so each fund is only an approximate match. Third-party prices, shown only in
+   this browser; nothing is published (Finnhub's terms: personal use only). */
+const SECTOR_FUNDS = {
+  "All sectors": ["SPY", "SPDR S&P 500 ETF Trust (the S&P 500 index)"],
+  Technology: ["XLK", "Technology Select Sector SPDR Fund"],
+  "Communications & media": ["XLC", "Communication Services Select Sector SPDR Fund"],
+  "Health care": ["XLV", "Health Care Select Sector SPDR Fund"],
+  "Banks, insurance & finance": ["XLF", "Financial Select Sector SPDR Fund"],
+  "Real estate": ["XLRE", "Real Estate Select Sector SPDR Fund"],
+  Energy: ["XLE", "Energy Select Sector SPDR Fund"],
+  Utilities: ["XLU", "Utilities Select Sector SPDR Fund"],
+  Materials: ["XLB", "Materials Select Sector SPDR Fund"],
+  "Industry, transport & business services": ["XLI", "Industrial Select Sector SPDR Fund"],
+  "Consumer products": ["XLP", "Consumer Staples Select Sector SPDR Fund"],
+  "Shops, leisure & consumer services": ["XLY", "Consumer Discretionary Select Sector SPDR Fund"],
+};
+function fundsHTML(rows, when) {
+  const ok = (x) => typeof x === "number" && isFinite(x) && x > 0;
+  const body = rows.map(({ sector, sym, name, q, err }) => {
+    const chg = q && ok(q.c) && ok(q.pc) ? (q.c - q.pc) / q.pc : null;
+    const move = err ? `<span class="nr">${esc(err)}</span>` : chg == null ? `<span class="nr">Not available</span>`
+      : Math.abs(chg * 100).toFixed(2) === "0.00" ? `<span class="dir flat">unchanged</span>`
+      : `<span class="dir ${chg >= 0 ? "up" : "down"}">${chg >= 0 ? "↑" : "↓"} ${(Math.abs(chg) * 100).toFixed(2)}%</span>`;
+    return `<tr><td data-l="Sector" style="white-space:normal;text-align:left"><b>${esc(sector)}</b></td>
+      <td data-l="Closest fund" style="white-space:normal;text-align:left">${esc(sym)} <span class="muted small">${esc(name)}</span></td>
+      <td data-l="Price">${q && ok(q.c) ? esc(fmt(q.c, "eps")) : "—"}</td><td data-l="vs previous close">${move}</td></tr>`;
+  }).join("");
+  return `<div class="live-box"><h3 class="sub-q">Today's move of sector funds — private view</h3>
+    <p class="small third-party">Third-party prices (Finnhub) — not from the companies or the SEC. Shown only in this browser.</p>
+    <div class="table-wrap stack"><table><thead><tr><th scope="col" style="text-align:left">Sector (this site's grouping)</th><th scope="col" style="text-align:left">Closest S&amp;P sector fund</th>
+      <th scope="col">Price</th><th scope="col">vs previous close</th></tr></thead><tbody>${body}</tbody></table></div>
+    <p class="small muted">${esc(when)}. Each fund holds the large S&amp;P 500 companies of one S&amp;P sector. This site's sectors are its own grouping of SEC
+      industry codes and include companies of every size, so a fund is only an approximate match. The biggest differences: large internet search and
+      social media companies are under "Technology" here but in S&amp;P's communication services; clothing, toys, appliances and car makers are under
+      "Consumer products" here but in S&amp;P's consumer discretionary, while supermarkets are under "Shops" here but in S&amp;P's consumer staples; home
+      builders and travel companies are under "Industry" here but in consumer discretionary, and payment processors are in S&amp;P's financials; "Real
+      estate" here also includes mortgage REITs. A day's price move says nothing about the companies' results shown above.</p>
+    <p class="small"><button class="btn" id="fd-refresh">Refresh</button> <button class="btn" id="fd-change">Change key</button> <button class="btn" id="fd-remove">Remove key from this browser</button></p></div>`;
+}
+function initSectorFunds(root) {
+  let run = 0, last = 0;
+  const askKey = () => {
+    const k = prompt("Paste your free Finnhub API key.\n\nIt is saved only in this browser on this device (not on the website, not on GitHub). Remove it any time with the 'Remove key' button.");
+    if (k && k.trim()) { localStorage.setItem(LIVE_KEY, k.trim()); window.dispatchEvent(new Event("finnhub-key")); }
+  };
+  const draw = async () => {
+    const me = ++run, key = localStorage.getItem(LIVE_KEY);
+    if (!key) {
+      root.innerHTML = `<div class="live-box"><h3 class="sub-q">Today's move of sector funds — private view</h3>
+        <p class="small">Prices come from a third party (Finnhub) and its free plan is for personal use only, so they are not published on this site.
+        With your own free Finnhub key (saved only in this browser) this shows how the closest sector fund moved today.</p>
+        <button class="btn" id="fd-addkey">Add my Finnhub key</button></div>`;
+      $("#fd-addkey", root).onclick = askKey;
+      return;
+    }
+    root.innerHTML = `<div class="live-box"><h3 class="sub-q">Today's move of sector funds — private view</h3><p class="small muted">Loading…</p></div>`;
+    last = Date.now();
+    const rows = [];
+    let stop = null;
+    for (const [sector, [sym, name]] of Object.entries(SECTOR_FUNDS)) {  // one after another: 12 requests, well within the free limit
+      if (me !== run || localStorage.getItem(LIVE_KEY) !== key) return;   // a newer draw (key changed) has taken over
+      if (stop) { rows.push({ sector, sym, name, q: null, err: "Not checked (stopped after the message above)" }); continue; }
+      let q = null, err = null;
+      try {
+        const r = await fetch(`https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(sym)}&token=${encodeURIComponent(key)}`, { cache: "no-store" });
+        if (r.status === 401) { err = "Finnhub did not accept the key"; stop = err; }
+        else if (r.status === 403) err = "Not available with your Finnhub plan";
+        else if (r.status === 429) { err = "Finnhub's free limit was reached — try Refresh in a minute"; stop = err; }
+        else if (!r.ok) err = `Finnhub answered ${r.status}`;
+        else q = await r.json().catch(() => null);
+      } catch { err = "Finnhub could not be reached"; stop = err; }
+      rows.push({ sector, sym, name, q, err });
+    }
+    if (me !== run || localStorage.getItem(LIVE_KEY) !== key) return;
+    const t = rows.map((r) => r.q && r.q.t).filter((x) => typeof x === "number").sort().pop();
+    root.innerHTML = fundsHTML(rows, `${marketOpen() ? "Market open" : "Market closed — last prices"}${t ? ` · as of ${new Date(t * 1000).toLocaleString()}` : ""}`);
+    const rb = $("#fd-refresh", root);
+    rb.onclick = () => { if (Date.now() - last >= 30000) draw(); };
+    rb.disabled = true; setTimeout(() => { rb.disabled = false; }, 30000);   // at most one refresh every 30 seconds
+    $("#fd-change", root).onclick = askKey;
+    $("#fd-remove", root).onclick = () => { localStorage.removeItem(LIVE_KEY); window.dispatchEvent(new Event("finnhub-key")); };
+  };
+  window.addEventListener("finnhub-key", draw);
+  window.addEventListener("storage", (e) => { if (e.key === LIVE_KEY) draw(); });
+  draw();
+}
+
 async function initSectors() {
   const [d, w] = await Promise.all([load("data/sector-overview.json"), siteInfo().catch(() => null)]);
   header(w?.updated);
@@ -1239,6 +1327,7 @@ async function initSectors() {
     <div class="controls"><label>Measure <select id="sx-bar-metric">${SECTOR_COLS.map(([k, label]) => `<option value="${k}">${esc(label)}</option>`).join("")}</select></label></div>
     <p class="small muted">Sectors are always in the same order (not sorted). Every value is ${termHTML("calculated", "Calculated")}; the table below has the details.</p>
     <div class="sx-bars" id="sx-bars"></div>
+    <div id="sx-funds"></div>
     <details class="card sx-table-box"><summary>Show everything as a table</summary><div class="table-wrap stack"><table id="sx-table"></table></div></details>
     <h2 id="sx-detail-h">One sector over the years</h2>
     <div class="controls"><label>Sector <select id="sx-sector">${sectors.map((s) => `<option${s === want ? " selected" : ""}>${esc(s)}</option>`).join("")}</select></label>
@@ -1358,6 +1447,7 @@ async function initSectors() {
   $("#sx-metric").onchange = drawDetail;
   draw();
   drawDetail();
+  initSectorFunds($("#sx-funds"));
   window.addEventListener("resize", debounce(drawDetail, 250));
   if (want) setTimeout(() => document.getElementById("sx-detail-h")?.scrollIntoView(), 50);
 }
