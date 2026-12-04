@@ -725,12 +725,16 @@ function closerHTML(st, co) {
       Check the linked filings. These are things that changed a lot or are unusual for this company (the rules look both ways); they do not say
       whether something is good or bad, or why it happened.</p>
     ${st.closer.length ? (() => {
-      const li = (x) => `<li>${partsHTML(x.parts, co.cik, false)}${has(x.section) ? ` <a class="small" href="#${esc(x.section)}">See section →</a>` : ""}</li>`;
+      const li = (x) => `<li>${partsHTML(x.parts, co.cik, false)}${x.since ? ` <span class="small muted">· shown since ${esc(x.since)}</span>` : ""}${has(x.section) ? ` <a class="small" href="#${esc(x.section)}">See section →</a>` : ""}</li>`;
       return `<ul class="checks">${st.closer.slice(0, 3).map(li).join("")}</ul>` + (st.closer.length > 3
         ? `<details class="closer-more"><summary>Show ${st.closer.length - 3} more</summary><ul class="checks">${st.closer.slice(3).map(li).join("")}</ul></details>` : "");
     })() : `<p>Nothing stands out by these rules in the latest filings.</p>`}
+    ${(st.closerEnded || []).length ? `<details class="small"><summary>Earlier items no longer shown (${st.closerEnded.length})</summary><ul class="checks">${st.closerEnded.map((h) =>
+      `<li><span class="muted">${esc(h.firstSeen)} to ${esc(h.endedOn)}:</span> ${partsHTML(h.parts, co.cik, false)}</li>`).join("")}</ul>
+      <p class="muted">Wording as last shown. Every item ever shown is kept; the full list is in the <a href="findings.html#${encodeURIComponent(co.ticker)}">Findings log</a>.</p></details>` : ""}
     <details class="small"><summary>What is checked</summary><ul>
       <li>Revenue lower than a year earlier in each of the last 3 quarters or more, or at least 20% higher in each</li>
+      <li>Total debt up or down by half or more in a year (a change of more than 2% of total assets), when the net debt rules below did not already apply</li>
       <li>12-month result changed from profit to loss or from loss to profit; free cash flow changed from positive to negative or back</li>
       <li>Net income over 12 months more than 1.5 times operating cash flow</li>
       <li>Total debt became larger or smaller than cash and cash equivalents within a year; or net debt up by half or more in a year

@@ -412,11 +412,13 @@ function renderDetails(co, root) {
 async function initFindingsLog() {
   const w = await load("data/watchlist.json");
   header(w.updated);
-  const all = await Promise.all(w.companies.map(async (c) => ({ c, f: await load(`data/findings/${c.ticker}.json`), co: await load(`data/${c.ticker}.json`) })));
+  const all = await Promise.all(w.companies.map(async (c) => ({ c, f: await load(`data/findings/${c.ticker}.json`), co: await load(`data/${c.ticker}.json`),
+    cl: await load(`data/closer/${c.ticker}.json`).catch(() => null) })));
   // companies removed from the site: their findings history is kept
   for (const c of w.former || []) {
     const f = await load(`data/findings/${c.ticker}.json`).catch(() => null);
-    if (f) all.push({ c: { ...c, name: `${c.name || ""} — removed from your site on ${c.removedOn}` }, f, co: { cik: c.cik } });
+    if (f) all.push({ c: { ...c, name: `${c.name || ""} — removed from your site on ${c.removedOn}` }, f, co: { cik: c.cik },
+      cl: await load(`data/closer/${c.ticker}.json`).catch(() => null) });
   }
   $("main").innerHTML = `<h1>Findings log</h1>
     <div class="disclaimer"><b>Automated suggestions, not facts from the filings.</b> ${esc(all[0]?.f.disclaimer || "")}
@@ -425,10 +427,13 @@ async function initFindingsLog() {
     <div id="log"></div>`;
   const draw = () => {
     const showEnded = $("#ended").checked;
-    $("#log").innerHTML = all.map(({ c, f, co }) => {
+    $("#log").innerHTML = all.map(({ c, f, co, cl }) => {
       const list = f.findings.filter((x) => showEnded || x.status === "active");
-      return `<h2 id="${c.ticker}"><a href="company.html?t=${c.ticker}">${esc(c.ticker)}</a> <span class="muted small">${esc(c.name)}</span></h2>
-        <div class="card">${list.length ? list.map((x) => findingHTML(x, co.cik, true)).join("") : '<p class="muted">None.</p>'}</div>`;
+      const cls = ((cl && cl.items) || []).filter((x) => showEnded || x.status === "active");
+      return `<h2 id="${esc(c.ticker)}"><a href="company.html?t=${encodeURIComponent(c.ticker)}">${esc(c.ticker)}</a> <span class="muted small">${esc(c.name)}</span></h2>
+        <div class="card">${list.length ? list.map((x) => findingHTML(x, co.cik, true)).join("") : '<p class="muted">None.</p>'}
+        ${cls.length ? `<h3 class="sub-q">"Worth a closer look" items</h3><ul class="checks">${cls.map((x) => `<li>${partsHTML(x.parts, co.cik, false)}
+          <span class="small muted">· ${x.status === "active" ? `shown since ${esc(x.firstSeen)}` : `shown ${esc(x.firstSeen)} to ${esc(x.endedOn)} (no longer shown)`}</span></li>`).join("")}</ul>` : ""}</div>`;
     }).join("");
     if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
   };

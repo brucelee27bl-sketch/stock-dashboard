@@ -13,6 +13,7 @@ NAMES = {"pe": "price vs profit (P/E)", "pfcf": "price vs spare cash (P/FCF)", "
 REV_UP = 0.20          # "higher than a year earlier" run: by 20% or more in each quarter
 SHARES = 0.05          # share count change worth noting (either way)
 INSIDER_SALES = 10     # open-market sales in 12 months worth noting
+DEBT = 0.5             # total debt up or down by half or more in a year
 
 
 def _n(f, k="money"):
@@ -49,7 +50,7 @@ def closer_look(fin: dict, kind: str, ins: dict | None, val: dict | None, subs: 
         n = _run(qs, test)
         if n >= 3:
             g = qs[-1]["growth"]["revenue"]["yoy"]
-            out.append({"section": "growing", "parts": [f"Revenue was {word} than a year earlier in each of the last {n} quarters "
+            out.append({"id": "revenue-lower" if word == "lower" else "revenue-higher", "section": "growing", "parts": [f"Revenue was {word} than a year earlier in each of the last {n} quarters "
                         f"({qs[-n]['label']} to {_when(qs[-1])}); in the latest quarter it was ",
                         _pct(g, (qs[-1]["values"].get("revenue") or {}).get("p")), "."]})
     if last:
@@ -59,18 +60,18 @@ def closer_look(fin: dict, kind: str, ins: dict | None, val: dict | None, subs: 
         # 2. 12-month result changed from profit to loss or back
         ni, niy = t.get("netIncome"), ty.get("netIncome")
         if ni and niy and (ni["v"] < 0) != (niy["v"] < 0):
-            out.append({"section": "profitable", "parts": [f"Over the 12 months to {_when(last)} the company had a ",
+            out.append({"id": "result-sign", "section": "profitable", "parts": [f"Over the 12 months to {_when(last)} the company had a ",
                         "loss" if ni["v"] < 0 else "profit", " of ", _n({**ni, "v": abs(ni["v"])}), "; in the 12 months a year earlier it had a ",
                         "loss" if niy["v"] < 0 else "profit", " of ", _n({**niy, "v": abs(niy["v"])}), "."]})
         # 3. free cash flow changed from positive to negative or back
         f, fy = t.get("fcf"), ty.get("fcf")
         if kind != "bank" and f and fy and (f["v"] < 0) != (fy["v"] < 0):
-            out.append({"section": "cash", "parts": [f"Free cash flow over the 12 months to {_when(last)} was ", _n(f),
+            out.append({"id": "fcf-sign", "section": "cash", "parts": [f"Free cash flow over the 12 months to {_when(last)} was ", _n(f),
                         ", compared with ", _n(fy), " in the 12 months a year earlier."]})
         # 4. net income much higher than operating cash flow (more than 1.5 times)
         ocf = t.get("ocf")
         if kind != "bank" and ni and ocf and ni["v"] > 0 and ni["v"] > 1.5 * ocf["v"]:
-            out.append({"section": "cash", "parts": [f"Over the 12 months to {_when(last)}, net income (", _n(ni),
+            out.append({"id": "income-vs-cash", "section": "cash", "parts": [f"Over the 12 months to {_when(last)}, net income (", _n(ni),
                         ") was more than 1.5 times the cash the business brought in (operating cash flow ", _n(ocf), ")."]})
         # 5. net debt: debt became larger than cash, or smaller; or net debt up by half or more (and by 10%+ of equity)
         nd, ndy = last["values"].get("netDebt"), (ya or {}).get("values", {}).get("netDebt")
@@ -78,19 +79,31 @@ def closer_look(fin: dict, kind: str, ins: dict | None, val: dict | None, subs: 
         cash_note = " (cash here is cash and cash equivalents only; short-term investments are not counted)."
         if kind != "bank" and nd and ndy:
             if (ndy["v"] < 0) != (nd["v"] < 0):
-                out.append({"section": "owes", "parts": [f"Total debt became {'larger' if nd['v'] >= 0 else 'smaller'} than cash "
+                out.append({"id": "debt-vs-cash", "section": "owes", "parts": [f"Total debt became {'larger' if nd['v'] >= 0 else 'smaller'} than cash "
                             f"in the year to {_when(last)}: net debt (debt minus cash) went from ", _n(ndy), " to ", _n(nd), cash_note]})
             elif ndy["v"] > 0 and nd["v"] > 1.5 * ndy["v"] and (not eq or eq <= 0 or nd["v"] - ndy["v"] > 0.1 * eq):
-                out.append({"section": "owes", "parts": [f"Net debt (debt minus cash) rose from ", _n(ndy), " to ", _n(nd),
+                out.append({"id": "net-debt-up", "section": "owes", "parts": [f"Net debt (debt minus cash) rose from ", _n(ndy), " to ", _n(nd),
                             f" in the year to {_when(last)}", cash_note]})
+        # 5b. total debt up or down by half or more in a year (a change of more than 2% of total assets) — also when cash still exceeds
+        #     debt, so a big change in borrowing is not hidden by a large cash balance
+        td, tdy = last["values"].get("totalDebt"), (ya or {}).get("values", {}).get("totalDebt")
+        if kind != "bank" and td and tdy and tdy["v"] > 0 and not any(o["section"] == "owes" for o in out):
+            ch = td["v"] / tdy["v"] - 1
+            assets = (last["values"].get("assets") or {}).get("v")
+            if abs(ch) >= DEBT and (not assets or assets <= 0 or abs(td["v"] - tdy["v"]) > 0.02 * assets):
+                out.append({"id": "total-debt-up" if ch > 0 else "total-debt-down", "section": "owes", "parts": [
+                    f"Total debt {'rose' if ch > 0 else 'fell'} from ", _n(tdy), " to ", _n(td), f" in the year to {_when(last)}: ",
+                    {"dir": "up" if ch > 0 else "down", "text": f"{'up' if ch > 0 else 'down'} {abs(ch) * 100:.0f}%", "p": td.get("p"),
+                     "c": "Calculated: change vs the same quarter-end a year earlier"}, "."]})
         # 6. diluted share count changed by 5% or more in a year (no reason is given: the data does not state one)
-        sh = (last.get("growth") or {}).get("dilutedShares") or {}
-        if sh.get("yoy") is not None and abs(sh["yoy"]) >= SHARES:
-            out.append({"section": "shares", "parts": [f"The diluted share count (weighted average) for {_when(last)} was ",
-                        _pct(sh["yoy"], (last["values"].get("dilutedShares") or {}).get("p")), " compared with the same quarter a year earlier."]})
+        sq = next((q for q in reversed(qs[-2:]) if ((q.get("growth") or {}).get("dilutedShares") or {}).get("yoy") is not None), None)
+        sh = ((sq or {}).get("growth") or {}).get("dilutedShares") or {}
+        if sq and abs(sh["yoy"]) >= SHARES:
+            out.append({"id": "shares-up" if sh["yoy"] > 0 else "shares-down", "section": "shares", "parts": [f"The diluted share count (weighted average) for {_when(sq)} was ",
+                        _pct(sh["yoy"], (sq["values"].get("dilutedShares") or {}).get("p")), " compared with the same quarter a year earlier."]})
     # 7. 8-K items the company itself reported
     for d, c, a in sorted(flagged_8k(subs, today), reverse=True):
-        out.append({"section": "recent", "parts": [f"8-K report filed {d}: Item {c} ({FLAG_ITEMS[c]}) — ",
+        out.append({"id": f"8k-{a}-{c}", "section": "recent", "parts": [f"8-K report filed {d}: Item {c} ({FLAG_ITEMS[c]}) — ",
                     {"n": 0, "k": "link", "p": a, "c": False, "text": "open the filing"}, "."]})
     # 8. insiders: any open-market purchases, or many open-market sales, in 12 months
     tot = ((ins or {}).get("totals") or {}).get("12") or {}
@@ -99,14 +112,45 @@ def closer_look(fin: dict, kind: str, ins: dict | None, val: dict | None, subs: 
         part = lambda x, word: [f"{x.get('count', 0)} open-market {word}{'s' if x.get('count', 0) != 1 else ''}"] + (
             [" (", {"n": x.get("value") or 0, "k": "money", "p": None, "c": "Calculated: sum of the Form 4 values"},
              f", by {x['people']} {'people' if x['people'] != 1 else 'person'})" if x.get("people") else ")"] if x.get("count") else [])
-        out.append({"section": "insiders", "parts": ["Insiders in the last 12 months: "] + part(b, "purchase") + [", "]
+        out.append({"id": "insiders", "section": "insiders", "parts": ["Insiders in the last 12 months: "] + part(b, "purchase") + [", "]
                     + part(sl, "sale") + ["."]})
     # 9. a valuation ratio outside every one of its last 5 years (at least 4 years with a figure)
     for key, r in ((val or {}).get("ratios") or {}).items():
         o, last_v = r.get("own5"), r.get("latest") or {}
         if key in NAMES and o and o.get("outside") and o["n"] >= 4 and last_v.get("v") is not None:
-            out.append({"section": "valuation", "parts": [f"On {last_v['date']} (public float on the 10-K cover) the {NAMES[key]} was ",
+            out.append({"id": f"ratio-{key}-{o['outside']}", "section": "valuation", "parts": [f"On {last_v['date']} (public float on the 10-K cover) the {NAMES[key]} was ",
                         {"n": last_v["v"], "k": "x", "p": last_v.get("p"), "c": "Calculated: see the valuation section for the formula"},
                         f", {'lower' if o['outside'] == 'below' else 'higher'} than in any of its {o['n']} earlier years with a figure "
                         f"({o['from']}–{o['to']})."]})
-    return out
+    seen, uniq = set(), []
+    for o in out:  # e.g. an 8-K that lists the same item twice
+        if o["id"] not in seen:
+            seen.add(o["id"])
+            uniq.append(o)
+    return uniq
+
+
+def merge_history(old: dict | None, current: list[dict], today: str, unchecked: tuple = ()) -> dict:
+    """Keep every flag ever shown (never deleted), like the Findings log: active ones are refreshed with the latest
+    wording; ones no longer flagged are marked ended with the date; returning ones become active again.
+    `unchecked`: id prefixes whose rule could not be checked this time (e.g. insider data could not be read):
+    their items are left exactly as they were, so a temporary problem is never recorded as a change."""
+    hist = {h["id"]: h for h in ((old or {}).get("items") or []) if isinstance(h, dict) and h.get("id")}
+    seen = set()
+    for c in current:
+        seen.add(c["id"])
+        h = hist.get(c["id"])
+        if not h:
+            hist[c["id"]] = {**c, "status": "active", "firstSeen": today, "lastConfirmed": today}
+            continue
+        if h.get("status") != "active":
+            h.setdefault("earlier", []).append({"firstSeen": h.get("firstSeen"), "endedOn": h.get("endedOn")})
+            h["firstSeen"] = today
+        h.update({**c, "status": "active", "lastConfirmed": today})
+        h.pop("endedOn", None)
+    for cid, h in hist.items():
+        if cid not in seen and h.get("status") == "active" and not cid.startswith(tuple(unchecked)):
+            h.update({"status": "ended", "endedOn": today})
+    active = sorted((h for h in hist.values() if h.get("status") == "active"), key=lambda h: h.get("firstSeen") or "")
+    ended = sorted((h for h in hist.values() if h.get("status") != "active"), key=lambda h: h.get("endedOn") or "", reverse=True)
+    return {"items": active + ended}

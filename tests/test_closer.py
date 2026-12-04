@@ -58,3 +58,38 @@ def test_revenue_runs_both_ways_count_the_whole_run():
     up = [_q(2026, i, growth={"revenue": {"yoy": 0.3}}) for i in range(1, 5)]
     out = closer_look({"quarterly": up}, "standard", None, None, {}, date(2026, 12, 4))
     assert "at least 20% higher than a year earlier in each of the last 4 quarters" in _text(out[0])
+
+
+def test_total_debt_rule_both_ways_and_not_twice():
+    up = [_q(2025, 3, {"totalDebt": f(100.0), "netDebt": f(-500.0)}),
+          _q(2026, 3, {"totalDebt": f(300.0), "netDebt": f(-300.0), "assets": f(5000.0)})]
+    out = closer_look({"quarterly": up}, "standard", None, None, {}, date(2026, 12, 4))
+    assert [o["id"] for o in out] == ["total-debt-up"] and "rose from" in _text(out[0])
+    down = [_q(2025, 3, {"totalDebt": f(400.0), "netDebt": f(300.0)}), _q(2026, 3, {"totalDebt": f(100.0), "netDebt": f(-50.0)})]
+    ids = [o["id"] for o in closer_look({"quarterly": down}, "standard", None, None, {}, date(2026, 12, 4))]
+    assert ids == ["debt-vs-cash"]                                  # the net-debt rule already covers this year
+
+
+def test_history_keeps_every_item_and_marks_ended_ones():
+    from scripts.closer import merge_history
+    a, b = {"id": "a", "section": "x", "parts": ["A1"]}, {"id": "b", "section": "y", "parts": ["B"]}
+    h = merge_history(None, [a, b], "2026-12-01")
+    h = merge_history(h, [{**a, "parts": ["A2"]}], "2026-12-02")
+    items = {x["id"]: x for x in h["items"]}
+    assert items["a"]["status"] == "active" and items["a"]["firstSeen"] == "2026-12-01" and items["a"]["parts"] == ["A2"]
+    assert items["b"]["status"] == "ended" and items["b"]["endedOn"] == "2026-12-02"
+    h = merge_history(h, [a, b], "2026-12-05")                       # back again: active, earlier spell remembered
+    items = {x["id"]: x for x in h["items"]}
+    assert items["b"]["status"] == "active" and items["b"]["firstSeen"] == "2026-12-05" and items["b"]["earlier"][0]["endedOn"] == "2026-12-02"
+    assert len(h["items"]) == 2                                      # nothing is ever deleted
+
+
+def test_unchecked_groups_and_q4_gap_do_not_end_items():
+    from scripts.closer import merge_history
+    h = merge_history(None, [{"id": "insiders", "parts": ["x"]}, {"id": "ratio-pe-below", "parts": ["y"]}], "2026-12-01")
+    h = merge_history(h, [], "2026-12-02", unchecked=("insiders", "ratio-"))
+    assert all(x["status"] == "active" and x["firstSeen"] == "2026-12-01" for x in h["items"])
+    assert merge_history({"items": None}, [], "2026-12-02") == {"items": []}           # old or partial file: no crash
+    qs = [_q(2025, 3, {"dilutedShares": f(100.0)}, {"dilutedShares": {"yoy": 0.1}}), _q(2025, 4)]   # Q4: no share figure
+    out = closer_look({"quarterly": qs}, "standard", None, None, {}, date(2026, 2, 20))
+    assert [o["id"] for o in out] == ["shares-up"]                                        # the latest quarter with a figure

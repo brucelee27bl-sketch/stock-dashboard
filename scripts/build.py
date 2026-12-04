@@ -23,7 +23,7 @@ from scripts.story import REPORT_FORMS, build_story, results_candidates
 from scripts.why import collect as collect_why
 from scripts.insiders import collect as collect_insiders
 from scripts.valuation import section as valuation_section
-from scripts.closer import closer_look
+from scripts.closer import closer_look, merge_history as merge_closer
 from scripts.sec import ROOT
 from scripts.sector_map import SECTORS, sector_of
 from scripts.validate import check_company
@@ -153,8 +153,19 @@ def build_company(ticker, meta, today, now, offline, new_since):
     except Exception as e:  # only for the optional "newer filing" note
         print(f"!! {ticker}: quotes for newer results skipped ({type(e).__name__}: {e})")
     story = build_story(fin, kind, filings, today, quotes, why, ins, val, results)
+    closer_hist = None
     try:
         story["closer"] = closer_look(fin, kind, ins, val, subs, today)
+        cpath = DOCS / "closer" / f"{ticker}.json"
+        old_c = json.loads(cpath.read_text(encoding="utf-8")) if cpath.exists() else None
+        unchecked = tuple(p for p, ok in (("insiders", ins is not None), ("ratio-", val is not None)) if not ok)
+        closer_hist = merge_closer(old_c, story["closer"], today.isoformat(), unchecked)
+        closer_hist["ticker"] = ticker
+        since = {h["id"]: h["firstSeen"] for h in closer_hist["items"] if h["status"] == "active"}
+        for c in story["closer"]:
+            c["since"] = since.get(c["id"])
+        story["closerEnded"] = sorted((h for h in closer_hist["items"] if h["status"] == "ended"),
+                                      key=lambda h: h["endedOn"], reverse=True)[:15]
     except Exception as e:  # an optional list: never blocks the company's page, but is reported in the run's warnings
         print(f"!! {ticker}: 'worth a closer look' skipped ({type(e).__name__}: {e})")
         warnings.append(f"{ticker}: 'worth a closer look' could not be made ({type(e).__name__})")
@@ -167,6 +178,8 @@ def build_company(ticker, meta, today, now, offline, new_since):
         "coverShares": fin["coverShares"], "filings": filings, "about": about, "story": story,
     }
     files = {f"{ticker}.json": strip_internal(doc), f"findings/{ticker}.json": findings}
+    if closer_hist:
+        files[f"closer/{ticker}.json"] = closer_hist  # kept forever, like the findings history
     if prev:
         new_since.extend(fresh)  # only once the whole page has been built without errors
     entry = {"ticker": ticker, "name": doc["name"], "kind": kind,
@@ -210,6 +223,16 @@ def remove_dropped(tickers: list[str], docs=None) -> list[str]:
                     hist = json.loads(fp.read_text(encoding="utf-8"))
                     hist.update({"name": d.get("name"), "cik": d.get("cik"), "removedOn": date.today().isoformat()})
                     fp.write_text(json.dumps(hist, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+                except ValueError:
+                    pass
+            cp = docs / "closer" / p.name
+            if cp.exists():  # checking stops: its current items end on the removal date (the history itself is kept)
+                try:
+                    ch = json.loads(cp.read_text(encoding="utf-8"))
+                    for it in ch.get("items") or []:
+                        if it.get("status") == "active":
+                            it.update({"status": "ended", "endedOn": date.today().isoformat(), "note": "company removed from the site"})
+                    cp.write_text(json.dumps(ch, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
                 except ValueError:
                     pass
             p.unlink()
