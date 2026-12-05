@@ -23,6 +23,7 @@ from scripts.story import REPORT_FORMS, build_story, results_candidates
 from scripts.why import collect as collect_why
 from scripts.insiders import collect as collect_insiders
 from scripts.valuation import section as valuation_section
+from scripts.summary import summary_cards
 from scripts.closer import closer_look, merge_history as merge_closer
 from scripts.alerts import build as build_alerts
 from scripts.sec import ROOT
@@ -172,6 +173,11 @@ def build_company(ticker, meta, today, now, offline, new_since):
     except Exception as e:  # an optional list: never blocks the company's page, but is reported in the run's warnings
         print(f"!! {ticker}: 'worth a closer look' skipped ({type(e).__name__}: {e})")
         warnings.append(f"{ticker}: 'worth a closer look' could not be made ({type(e).__name__})")
+    try:
+        story["summary"] = summary_cards(fin, kind, story, val)
+    except Exception as e:  # the summary cards are optional: the sections below still show everything
+        print(f"!! {ticker}: summary cards skipped ({type(e).__name__}: {e})")
+        warnings.append(f"{ticker}: summary cards could not be made ({type(e).__name__})")
 
     doc = {
         "ticker": ticker, "name": subs.get("name") or meta[ticker]["title"], "cik": cik,

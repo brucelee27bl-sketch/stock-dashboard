@@ -930,6 +930,91 @@ function glanceHTML(st, co) {
     <p class="small muted">${st.latest ? `Latest results: <b>${esc(st.latest.label)}</b> (to ${esc(st.latest.end)}). ` : ""}One line per section — click a line to go there; "↑ Top" brings you back. Every number links to its filing.</p>
     <ul class="glance-list">${rows.join("")}</ul></section>`;
 }
+function glanceListHTML(st, co) {
+  const m = glanceHTML(st, co).match(/<ul class="glance-list">[\s\S]*<\/ul>/);
+  return m ? m[0] : "";
+}
+
+/* ================= SUMMARY (top of a company page) =================
+   One card per key question: the latest figure (linked), its change vs a year earlier, a small 5-year trend, one
+   sentence on the pattern in the data, "worth a closer look" markers for that topic, and a general explanation of why
+   investors look at it. Facts only: no scores, no verdicts. */
+function sparkSVG(c) {
+  const pts = c.spark || [];
+  const ys = [...pts, ...(c.spark2 || [])].map((p) => p.y).filter((y) => y != null);
+  if (ys.length < 4) return "";
+  const W = 240, H = 46, lo = Math.min(0, ...ys), hi = Math.max(0, ...ys), span = hi - lo || 1;
+  const Y = (y) => H - 2 - ((y - lo) / span) * (H - 4);
+  const zero = Y(0);
+  let body = "";
+  if (c.spark2) {  // two lines: cash and total debt
+    const line = (arr, cls) => {
+      const xs = arr.map((p, i) => (p.y == null ? null : `${((i + 0.5) * W / arr.length).toFixed(1)},${Y(p.y).toFixed(1)}`)).filter(Boolean);
+      return `<polyline class="${cls}" points="${xs.join(" ")}"/>`;
+    };
+    body = line(pts, "sp-a") + line(c.spark2, "sp-b");
+  } else {
+    const bw = W / pts.length;
+    body = pts.map((p, i) => {
+      if (p.y == null) return "";
+      const y = Y(p.y), top = Math.min(y, zero), h = Math.max(1, Math.abs(zero - y));
+      return `<rect class="${p.calc ? "sp-calc" : "sp-bar"}${p.y < 0 ? " sp-neg" : ""}" x="${(i * bw + 1).toFixed(1)}" y="${top.toFixed(1)}" width="${Math.max(1, bw - 2).toFixed(1)}" height="${h.toFixed(1)}"><title>${esc(p.x)}: ${esc(fmt(p.y, "money"))}${p.calc ? " (Calculated)" : ""}</title></rect>`;
+    }).join("");
+  }
+  const first = pts.find((p) => p.y != null)?.x || "", last = pts[pts.length - 1]?.x || "";
+  return `<figure class="sp"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(c.sparkLabel || "")}">
+      <line class="sp-zero" x1="0" x2="${W}" y1="${zero.toFixed(1)}" y2="${zero.toFixed(1)}"/>${body}</svg>
+    <figcaption class="sp-cap"><span>${esc(first)}</span><span>${esc(c.spark2 ? "" : c.sparkLabel?.split(",")[0] || "")}</span><span>${esc(last)}</span></figcaption>
+    ${!c.spark2 && pts.some((p) => p.calc && p.y != null) ? `<div class="sp-key">Lighter bars = Calculated (Q4 = full year − first 9 months)</div>` : ""}
+    ${c.id === "cash" && !c.spark2 && c.section !== "lending" ? `<div class="sp-key">Each bar: a 12-month total, Calculated</div>` : ""}
+    ${c.spark2 ? `<div class="sp-key"><span><i class="k-a"></i>Cash</span><span><i class="k-b"></i>Total debt</span></div>` : ""}</figure>`;
+}
+function rangeSVG(r) {
+  const a = Math.min(r.min, r.v), b = Math.max(r.max, r.v), pad = (b - a) * 0.12 || 1;
+  const lo = a - pad, hi = b + pad, X = (v) => ((v - lo) / (hi - lo)) * 100;
+  return `<div class="sm-range" aria-label="Its lowest to highest ${r.from}–${r.to}, its average, and the latest figure">
+      <div class="rr-band" style="left:${X(r.min).toFixed(1)}%;width:${(X(r.max) - X(r.min)).toFixed(1)}%"></div>
+      <div class="rr-avg" style="left:${X(r.avg).toFixed(1)}%" title="Its average ${esc(fmt(r.avg, "x"))}"></div>
+      <div class="rr-dot" style="left:${X(r.v).toFixed(1)}%" title="Latest ${esc(fmt(r.v, "x"))}"></div></div>
+    <div class="rr-ends"><span style="left:${X(r.min).toFixed(1)}%">${esc(fmt(r.min, "x"))}</span><span style="left:${X(r.max).toFixed(1)}%">${esc(fmt(r.max, "x"))}</span></div>
+    <div class="sp-key"><span><i class="k-band"></i>its lowest–highest ${esc(r.from)}–${esc(r.to)}</span><span><i class="k-avg"></i>its average</span><span><i class="k-dot"></i>latest</span></div>`;
+}
+function summaryHTML(st, co) {
+  const sm = st.summary;
+  if (!sm?.cards?.length) return "";
+  const has = (id) => id === "valuation" || st.sections.some((s) => s.id === id);
+  const src = (k) => (typeof SRC !== "undefined" && SRC[k]) || null;
+  const card = (c) => {
+    const flags = c.flags || [];
+    const fig = c.fig ? `<div class="sm-fig">${partsHTML([c.fig], co.cik, false)}</div>`
+      : c.word ? `<div class="sm-fig sm-word">${esc(c.word)}</div>` : "";
+    const chg = c.chg ? `<div class="sm-chg">${partsHTML([c.chg, " vs a year earlier"], co.cik, true)}</div>`
+      : c.prev ? `<div class="sm-chg muted">A year earlier: ${esc(c.prevWord || "")}${partsHTML([c.prev], co.cik, false)}</div>` : "";
+    const counts = c.counts ? `<div class="sm-counts">${["above", "within", "below"].map((k) => `<span><b>${c.counts[k]}</b> ${k}</span>`).join("")}<span class="muted">of ${c.counts.n}</span></div>` : "";
+    const s = c.why && src(c.why.src);
+    return `<article class="sm-card${flags.length ? " sm-flagged" : ""}">
+      <h3><a href="#${esc(has(c.section) ? c.section : "all-numbers")}">${esc(c.title)}</a></h3>
+      ${flags.length ? `<p class="sm-flag">⚑ Worth a closer look${flags.length > 1 ? ` (${flags.length})` : ""}</p>` : ""}
+      <div class="sm-label">${esc(c.label)}</div>${fig}${c.fig2 ? `<div class="sm-fig2">${partsHTML(c.fig2, co.cik, false)}</div>` : ""}${chg}${counts}
+      ${c.range ? rangeSVG(c.range) : sparkSVG(c)}
+      ${c.pattern ? `<p class="sm-pattern">${partsHTML(c.pattern, co.cik, false)}</p>` : ""}
+      ${flags.map((f) => `<p class="sm-flag-text">⚑ ${partsHTML(f.parts, co.cik, false)}</p>`).join("")}
+      ${c.why ? `<details class="sm-why"><summary>ⓘ Why investors look at this</summary><p>${esc(c.why.text)}</p>
+        <p class="small muted">General explanation — not from the filing.${s?.url ? ` Source: <a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title)}</a>` : ""}</p></details>` : ""}
+      <a class="sm-go" href="#${esc(has(c.section) ? c.section : "all-numbers")}">See the details →</a></article>`;
+  };
+  const others = sm.otherFlags || [];
+  const intro = co.about?.text ? firstSentences(co.about.text, 220) : "";
+  return `<section class="card summary" id="glance"><h2>Summary</h2>
+    ${intro ? `<p class="sm-intro">“${esc(intro)}” <span class="small muted">— the company's own words, from its 10-K (<a href="#about">more</a>)</span></p>` : ""}
+    <p class="small muted">${st.latest ? `Latest results: <b>${esc(st.latest.label)}</b> (${esc(st.latest.start)} to ${esc(st.latest.end)}). ` : ""}Every number links to its filing. Colours show direction only, not good or bad.</p>
+    ${sm.flagCount ? `<p class="sm-count">⚑ <b>${sm.flagCount} thing${sm.flagCount > 1 ? "s" : ""} worth a closer look</b> <span class="small muted">— big or unusual changes, in either direction. Automated suggestion from filing data — not from the company or the SEC. May be incomplete or wrong. Not investment advice. Check the linked filings. <a href="#closer">How these are found</a></span></p>`
+      : `<p class="sm-count small muted">Nothing stands out by the "worth a closer look" rules in the latest filings.</p>`}
+    <div class="sm-grid">${sm.cards.map(card).join("")}</div>
+    ${others.length ? `<div class="sm-others"><b>⚑ Also worth a closer look:</b><ul>${others.map((x) => `<li>${partsHTML(x.parts, co.cik, false)}${has(x.section) ? ` <a class="small" href="#${esc(x.section)}">See section →</a>` : ""}</li>`).join("")}</ul></div>` : ""}
+    <details class="sm-more" id="glance-all"><summary>One line for every section of this page</summary>${glanceListHTML(st, co)}</details>
+    ${closerHTML(st, co)}</section>`;
+}
 
 /* Key-number tiles at the top of a company page: the latest figures with their change vs a year earlier.
    Same figures as the sections below (linked, Calculated labels kept); a tile jumps to its section. */
@@ -967,6 +1052,11 @@ function tilesHTML(co, st) {
 function closerHTML(st, co) {
   if (!Array.isArray(st.closer)) return "";
   const has = (id) => id === "valuation" || st.sections.some((s) => s.id === id);
+  if (st.summary?.cards?.length) return `<details class="sm-more" id="closer"><summary>About "worth a closer look": how these are found, earlier items</summary>
+    <p class="small muted">Automated suggestion from filing data — not from the company or the SEC. May be incomplete or wrong. Not investment advice.
+      Check the linked filings. These are things that changed a lot or are unusual for this company (the rules look both ways); they do not say
+      whether something is good or bad, or why it happened.</p>
+    ${closerRest(st, co)}</details>`;
   return `<section class="card closer" id="closer"><h2>Worth a closer look</h2>
     <p class="small muted">Automated suggestion from filing data — not from the company or the SEC. May be incomplete or wrong. Not investment advice.
       Check the linked filings. These are things that changed a lot or are unusual for this company (the rules look both ways); they do not say
@@ -976,7 +1066,10 @@ function closerHTML(st, co) {
       return `<ul class="checks">${st.closer.slice(0, 3).map(li).join("")}</ul>` + (st.closer.length > 3
         ? `<details class="closer-more"><summary>Show ${st.closer.length - 3} more</summary><ul class="checks">${st.closer.slice(3).map(li).join("")}</ul></details>` : "");
     })() : `<p>Nothing stands out by these rules in the latest filings.</p>`}
-    ${(st.closerEnded || []).length ? `<details class="small"><summary>Earlier items no longer shown (${st.closerEnded.length})</summary><ul class="checks">${st.closerEnded.map((h) =>
+    ${closerRest(st, co)}</section>`;
+}
+function closerRest(st, co) {
+  return `${(st.closerEnded || []).length ? `<details class="small"><summary>Earlier items no longer shown (${st.closerEnded.length})</summary><ul class="checks">${st.closerEnded.map((h) =>
       `<li><span class="muted">${esc(h.firstSeen)} to ${esc(h.endedOn)}:</span> ${partsHTML(h.parts, co.cik, false)}</li>`).join("")}</ul>
       <p class="muted">Wording as last shown. Every item ever shown is kept; the full list is in the <a href="findings.html#${encodeURIComponent(co.ticker)}">Findings log</a>.</p></details>` : ""}
     <details class="small"><summary>What is checked</summary><ul>
@@ -993,19 +1086,19 @@ function closerHTML(st, co) {
       <li>Insiders: any open-market purchases, or ${10} or more open-market sales, in the last 12 months</li>
       <li>A valuation ratio (public float, latest 10-K cover) lower or higher than in each of its last 5 years (at least 4 with a figure)</li>
       <li>Banks and lenders: the free cash flow, cash and net debt rules are not used</li>
-      </ul></details></section>`;
+      </ul></details>`;
 }
 
 /* Section menu: a side menu on wide screens, a scrolling row of buttons on narrow ones; it stays on screen and
    marks the section you are in. */
-const NAV_NAMES = { research: "My research (private)", "earn-root": "Next earnings (private)", closer: "Worth a closer look", glance: "At a glance", about: "What it does", growing: "Growing?", sells: "What it sells", profitable: "Profitable?",
+const NAV_NAMES = { glance: "Summary", research: "My research (private)", "earn-root": "Next earnings (private)", closer: "Worth a closer look", about: "What it does", growing: "Growing?", sells: "What it sells", profitable: "Profitable?",
   explain: "Why it changed", guidance: "Outlook", cash: "Cash", lending: "Lending", owes: "Owes vs has", shares: "Share count",
   valuation: "Valuation", insiders: "Insiders", holders: "Big holders", people: "Employees", where: "Locations", risks: "Risks",
   recent: "Recent filings", industry: "Vs industry", compare: "Compare", "all-numbers": "All numbers" };
 function sectionNav(st) {
   const hasKey = !!localStorage.getItem(LIVE_KEY);
   const ids = ["closer", "glance", "about", ...st.sections.map((s) => s.id).flatMap((id) => (id === "valuation" && hasKey ? [id, "earn-root"] : [id])),
-    "research", "industry", "compare", "all-numbers"].filter((id) => document.getElementById(id));
+    "research", "industry", "compare", "all-numbers"].filter((id) => document.getElementById(id) && !(id === "closer" && document.getElementById(id).tagName === "DETAILS"));
   const nav = document.createElement("nav");
   nav.className = "sec-nav";
   nav.setAttribute("aria-label", "Sections of this page");
@@ -1069,7 +1162,7 @@ function topButton() {
   b.id = "top-btn";
   b.href = "#glance";
   b.className = "top-btn";
-  b.title = "Back to the top (At a glance)";
+  b.title = "Back to the top (Summary)";
   b.setAttribute("aria-label", "Back to the top");
   b.textContent = "↑";
   document.body.appendChild(b);
@@ -1318,10 +1411,10 @@ async function initStory() {
       · <button class="btn btn-info" id="fbtn" title="Automated suggestions — hidden by default">ⓘ Findings (suggestions)</button>
       ${onSite(co.ticker) ? starHTML(co.ticker) + removeHTML(co.ticker) : ""}</p>
     ${(SITE?.companies || []).find((c) => c.ticker === co.ticker)?.stale ? `<div class="note">This company's data was not updated in the latest run because it failed a safety check; the information below is from the previous update (${esc(co.updated)}).</div>` : ""}
-    ${tilesHTML(co, st)}
-    ${closerHTML(st, co)}
+    ${st.summary?.cards?.length ? "" : tilesHTML(co, st)}
+    ${st.summary?.cards?.length ? "" : closerHTML(st, co)}
     ${newerHTML(st)}
-    ${glanceHTML(st, co)}
+    ${st.summary?.cards?.length ? summaryHTML(st, co) : glanceHTML(st, co)}
     <section class="card story" id="about"><div class="q-head"><h2>What does it do?</h2><span class="q-tools"><a class="to-top" href="#glance">↑ Top</a></span></div>${about}</section>
     ${st.latest ? `<p class="latest-line">The answers below use the latest results: <b>${esc(st.latest.label)}</b>
       (${esc(st.latest.start)} to ${esc(st.latest.end)})${latestFiling ? `, from the company's ${termHTML(latestFiling.form === "10-K" ? "form_10k" : "form_10q", latestFiling.form)} filed ${esc(latestFiling.filed)}
